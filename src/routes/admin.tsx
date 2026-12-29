@@ -118,7 +118,7 @@ admin.post('/photos/:id', async (c) => {
 const PAY: Record<Payment['status'], string> = { waiting: '入金待ち', confirmed: '確認済み', expired: '期限切れ', cancelled: '取り消し', refunding: '返金待ち', refunded: '返金済み' };
 const Payments = async (c: C, bad?: string, again?: { id: string; amount: number; day: string; no?: string; memo?: string }) => {
   const d = c.get('deps'), q = (c.req.query('no') ?? '').replace(/\D/g, '').slice(0, 8), today = jstDay(d.now());
-  const open = await S.all<Payment>(d, "SELECT * FROM payments WHERE (status IN ('waiting','expired') OR (status='cancelled' AND (user_id IS NULL OR ?1<>''))) AND (?1='' OR member_no=?1) AND requested_at>?2 OR id=?3 ORDER BY status DESC, requested_at LIMIT 50", q, d.now() - 60 * DAY, again?.id ?? '');
+  const open = await S.all<Payment>(d, "SELECT * FROM payments WHERE (status IN ('waiting','expired') OR (status='cancelled' AND (user_id IS NULL OR ?1<>''))) AND (?1='' OR member_no=?1) AND requested_at>?2 OR id=?3 ORDER BY id=?3 DESC, status DESC, requested_at LIMIT 50", q, d.now() - 60 * DAY, again?.id ?? '');
   const done = await S.all<Payment>(d, "SELECT * FROM payments WHERE status IN ('confirmed','refunding','refunded') AND (?1='' OR member_no=?1) ORDER BY confirmed_at DESC LIMIT 30", q);
   const odd = await S.all<Receipt>(d, "SELECT * FROM receipts WHERE (?1='' OR member_no=?1) ORDER BY status<>'open', created_at DESC LIMIT 30", q);
   const asks = await S.all<Refund>(d, "SELECT * FROM refunds WHERE done_at IS NULL AND (?1='' OR member_no=?1) ORDER BY sent_at IS NULL, sent_at, created_at LIMIT 50", q);

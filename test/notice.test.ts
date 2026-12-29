@@ -24,7 +24,7 @@ test('TC-172 通報は、受けたときに運営へ知らせる。続けて届�
 });
 test('TC-173 通報が続いても、運営への知らせで無料枠を超えない。残りはまとめの知らせに入る', async () => {
   const k = await mine(), f = await k.person('f'), m = await k.person('m'), at = k.clock.t; for (let i = 0; i < 30; i++) { k.e.db.prepare("INSERT INTO reports (id,reporter_id,target_id,target_no,category,created_at) VALUES (?,?,?,?,'その他',?)").run('r' + i, i % 2 ? f.id : null, m.id, m.no, k.clock.t); await housekeeping(k.deps()); k.tick(1200000); }
-  const day = own(k).filter((x) => x.text.startsWith('新しい通報')); assert.ok(day.length <= LIMITS.ownerReportsPerDay.other, String(day.length)); assert.ok(LIMITS.mailsPerDay + 10 <= 100); assert.ok(Math.max(...k.q('SELECT owner FROM mail_days').map((r) => r.owner)) <= 10); assert.ok(k.clock.t - at < D); assert.match(own(k).find((x) => x.text.startsWith('待っている'))!.text, /通報: \d+件/);
+  const day = own(k).filter((x) => x.text.startsWith('新しい通報')); assert.ok(day.length <= LIMITS.ownerReportsPerDay.other, String(day.length)); assert.ok(LIMITS.mailsPerDay + 14 <= 100); assert.ok(Math.max(...k.q('SELECT owner FROM mail_days').map((r) => r.owner)) <= 10); assert.ok(k.clock.t - at < D); assert.match(own(k).find((x) => x.text.startsWith('待っている'))!.text, /通報: \d+件/);
 });
 test('TC-174 書類、写真、入金の申込み、返金は、1日2回まとめて知らせる。何もなければ送らない', async () => {
   const k = await mine(), run = async (h: number) => { for (let i = 0; i < h * 6; i++) { await housekeeping(k.deps()); k.tick(600000); } }; await run(24); assert.equal(own(k).length, 0);

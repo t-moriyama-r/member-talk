@@ -4,7 +4,7 @@ import { cancelNext, confirmPayment, leave, recheck, recordRefund, resume, suspe
 import { LIMITS } from '../src/config.ts';
 import { housekeeping } from '../src/cron.ts';
 import type { Deps } from '../src/deps.ts';
-import { leaveUser } from '../src/store.ts';
+import { leaveUser, tellReports } from '../src/store.ts';
 import { jpeg, kit, type Kit } from './kit.ts';
 
 // 二度押しと、2つの画面からの操作。DBの応答に間を置き、2つの操作が重なるようにする
@@ -72,7 +72,7 @@ test('TC-214 1人が続けて通報しても、ほかの人の通報と、18歳�
 });
 test('TC-215 運営への知らせは、送れなかった分を枠に数えない。使用量の知らせも、送れるまで試す', async () => {
   const k = await kit(), { alertOwner } = await import('../src/budget.ts'); k.over.owner = 'o@app.test'; k.over.mailer = { send: async () => { throw new Error('down'); } }; const f = await k.person('f').catch(() => null); delete k.over.mailer; const a = f ?? (await k.person('f')), m = await k.person('m'); await a.req(`/u/${m.id}/report`, { category: 'その他' }); k.e.db.exec('UPDATE reports SET told=0'); k.e.db.exec("DELETE FROM rate_limits WHERE k LIKE 'owner%'");
-  k.e.db.prepare('INSERT INTO usage (day) VALUES (?)').run(new Date(k.clock.t).toISOString().slice(0, 10)); const before = k.q('SELECT SUM(owner) AS n FROM mail_days')[0].n; k.over.mailer = { send: async () => { throw new Error('down'); } }; k.over.level = 1; for (let i = 0; i < 20; i++) { await housekeeping(k.deps()); await alertOwner(k.deps()); } assert.equal(k.q('SELECT SUM(owner) AS n FROM mail_days')[0].n, before); delete k.over.mailer; k.mails.length = 0; await housekeeping(k.deps()); await alertOwner(k.deps()); await alertOwner(k.deps()); assert.deepEqual(k.mails.filter((x) => x.to === 'o@app.test').map((x) => x.subject).sort(), ['使用量のお知らせ', '確認のお願い'].sort());
+  k.e.db.prepare('INSERT INTO usage (day) VALUES (?)').run(new Date(k.clock.t).toISOString().slice(0, 10)); const before = k.q('SELECT SUM(owner+urgent+usage) AS n FROM mail_days')[0].n; k.over.mailer = { send: async () => { throw new Error('down'); } }; k.over.level = 1; for (let i = 0; i < 20; i++) { await housekeeping(k.deps()); await alertOwner(k.deps()); } assert.equal(k.q('SELECT SUM(owner+urgent+usage) AS n FROM mail_days')[0].n, before); delete k.over.mailer; k.mails.length = 0; await housekeeping(k.deps()); await alertOwner(k.deps()); await alertOwner(k.deps()); assert.deepEqual(k.mails.filter((x) => x.to === 'o@app.test').map((x) => x.subject).sort(), ['使用量のお知らせ', '確認のお願い'].sort());
 });
 test('TC-216 書類を出し直している人からの新着は知らせない。止めている人と出し直している人の席は、ほかの人に回さない', async () => {
   const k = await kit(), f = await k.person('f'), m = await k.person('m'); await m.req(`/u/${f.id}/like`, {}); await recheck(k.deps(), m.id); k.tick(D); k.mails.length = 0; await housekeeping(k.deps()); assert.equal(k.mails.filter((x) => x.to === f.email).length, 0);
@@ -135,4 +135,9 @@ test('TC-231 退会の途中で止められても、登録し直しは止まる�
 });
 test('TC-232 取り消した申込みの確定で「もう一度」と出たら、押すボタンも出る', async () => {
   const k = await kit(), m = await k.person('m'); await m.req('/me/pay', {}); await m.req('/me/pay/cancel', {}); const p = k.q('SELECT id FROM payments')[0].id; await k.adm('/admin/receipts', { day, amount: '10000' }); const r = await k.adm(`/admin/payments/${p}/confirm`, { amount: '10000', day }); assert.match(r.text, /別の入金として確定する/);
+});
+test('TC-233 急ぐ通報が多い日も使用量の知らせは届き、使用量の知らせが多い日も急ぐ通報は届く', async () => {
+  const { alertOwner } = await import('../src/budget.ts');
+  for (const first of ['通報', '使用量']) { const k = await kit(); k.over.owner = 'o@app.test'; k.e.db.prepare('INSERT INTO usage (day) VALUES (?)').run(new Date(k.clock.t).toISOString().slice(0, 10)); const rep = async () => { for (let i = 0; i < 5; i++) { k.e.db.prepare("INSERT INTO reports (id,target_no,category,created_at) VALUES (?,'1','18歳未満と思われる',?)").run('u' + i, k.clock.t); await tellReports(k.deps()); k.tick(1000); } }, use = async () => { for (const n of [1, 2] as const) { k.over.level = n; k.over.fileLevel = n; await alertOwner(k.deps()); } };
+    if (first === '通報') { await rep(); await use(); } else { await use(); await rep(); } const c = (s: string) => k.mails.filter((x) => x.subject === s).length; assert.equal(c('至急の確認のお願い'), 5, first); assert.equal(c('使用量のお知らせ'), 4, first); }
 });

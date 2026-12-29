@@ -29,7 +29,7 @@ export async function rateLimit(d: Deps, key: string, max: number, windowMs: num
 
 // ---- ログイン ----
 // メールは1日の数に限りがある。会員がログインするための分をとっておき、残りをほかの用途で分ける
-export type MailKind = 'member' | 'again' | 'fresh' | 'news' | 'other' | 'owner' | 'urgent';
+export type MailKind = 'member' | 'again' | 'fresh' | 'news' | 'other' | 'owner' | 'urgent' | 'usage';
 const REST = LIMITS.mailsPerDay - LIMITS.mailsForMembers, ALL = `member+again+fresh+news+other<${LIMITS.mailsPerDay}`, INFO = `news+other<${REST - LIMITS.newCodesKept} AND fresh+news+other<${REST} AND ${ALL}`;
 const MAIL_ROOM: Record<MailKind, string> = {
   member: ALL,
@@ -37,9 +37,10 @@ const MAIL_ROOM: Record<MailKind, string> = {
   fresh: `fresh<${LIMITS.newCodesPerDay} AND fresh+news+other<${REST} AND ${ALL}`,
   news: `news<${LIMITS.newsPerDay} AND ${INFO}`,
   other: INFO,
-  // 運営への知らせ。上の数とは別に10通まで。急ぐ知らせと分けて数え、朝と夕方のまとめの知らせを必ず送れるようにする
+  // 運営への知らせ。上の数とは別に14通まで。ふつう、急ぐ通報、使用量を分けて数え、どれかが多い日もほかの知らせを必ず送れるようにする
   owner: 'owner<5',
   urgent: 'urgent<5',
+  usage: 'usage<4',
 };
 /** 1通分の枠を取る。取れなければ送らない。 */
 export async function takeMail(d: Deps, kind: MailKind): Promise<boolean> {
@@ -257,8 +258,8 @@ export async function trySend(d: Deps, u: { id: string; email_enc: string }, sub
 }
 
 /** 運営に知らせる。会員番号や中身は書かない。送れなかった分は、枠に数えない。 */
-export async function tellOwner(d: Deps, subject: string, text: string, urgent = false): Promise<boolean> {
-  const kind = urgent ? 'urgent' : 'owner'; if (!d.owner || !(await takeMail(d, kind))) return false;
+export async function tellOwner(d: Deps, subject: string, text: string, kind: 'owner' | 'urgent' | 'usage' = 'owner'): Promise<boolean> {
+  if (!d.owner || !(await takeMail(d, kind))) return false;
   try { await d.mailer.send({ to: d.owner, subject, text }); return true; } catch {
     console.error('owner mail failed'); await run(d, `UPDATE mail_days SET ${kind}=${kind}-1 WHERE day=? AND ${kind}>0`, new Date(d.now()).toISOString().slice(0, 10)); return false;
   }
@@ -279,7 +280,7 @@ async function tellNow(d: Deps): Promise<void> {
   if (!loud.length) return;
   const kind = loud.some((r) => r.category === REPORT_CATEGORIES[0]) ? 'urgent' : 'other', key = `owner:${kind}:${jstDay(now)}`;
   if ((kind === 'other' && (await used(d, 'owner:report'))) || (await used(d, key)) >= LIMITS.ownerReportsPerDay[kind]) return;
-  if (!(await tellOwner(d, kind === 'urgent' ? '至急の確認のお願い' : '確認のお願い', `新しい通報が${rows.length}件届きました。管理画面で確認してください。`, kind === 'urgent'))) return;
+  if (!(await tellOwner(d, kind === 'urgent' ? '至急の確認のお願い' : '確認のお願い', `新しい通報が${rows.length}件届きました。管理画面で確認してください。`, kind === 'urgent' ? 'urgent' : 'owner'))) return;
   await run(d, "UPDATE reports SET told=1 WHERE status='open' AND told=0 AND created_at<=?", now);
   await rateLimit(d, key, 1, DAY); await rateLimit(d, 'owner:report', 1, LIMITS.ownerNoticeMinutes * 60000 - 1000);
 }
@@ -287,9 +288,10 @@ async function tellNow(d: Deps): Promise<void> {
 export async function tellDigest(d: Deps): Promise<void> {
   const h = new Date(d.now() + 9 * 3600000).getUTCHours(), slot = `${jstDay(d.now())}:${h}`;
   if (!d.owner || !(LIMITS.ownerDigestHours as readonly number[]).includes(h) || (await setting(d, 'digest')) === slot) return;
+  const at = d.now() - 1; // 数えている間に届いた通報は、知らせていないものとして残す
   const n = (await one<Record<string, number>>(d, `SELECT (SELECT COUNT(*) FROM reports WHERE status='open') AS 通報, (SELECT COUNT(*) FROM age_checks WHERE status='pending') AS 年齢確認,
     (SELECT COUNT(*) FROM photos WHERE status='pending') AS 写真, (SELECT COUNT(*) FROM payments WHERE status='waiting') AS 入金の申込み, (SELECT COUNT(*) FROM refunds WHERE sent_at IS NOT NULL AND done_at IS NULL) AS 返金, (SELECT COUNT(*) FROM receipts WHERE status='open') AS 合わない入金`))!;
-  const at = d.now(), list = Object.entries(n).filter(([, v]) => v);
+  const list = Object.entries(n).filter(([, v]) => v);
   if (!list.length || (await tellOwner(d, '確認のお願い', `待っている仕事があります。\n\n${list.map(([k, v]) => `${k}: ${v}件`).join('\n')}\n\n管理画面で確認してください。`))) await d.db.batch([d.db.prepare("UPDATE reports SET told=1 WHERE status='open' AND created_at<=?").bind(at), d.db.prepare('INSERT INTO settings (k,v) VALUES (?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2').bind('digest', slot)]);
 }
 
