@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
-import { askRefund, nextPayment, openPayment, requestPayment, type Payment, type Refund } from '../billing.ts';
+import { cancelNext, nextPayment, openPayment, requestPayment, type Payment, type Refund } from '../billing.ts';
 import { AREAS, docTypesFor, FIXED_MISMATCH, LIMITS, REPORT_CATEGORIES, STYLES, TIMES, TOPICS } from '../config.ts';
 import { b64, randomId } from '../crypto.ts';
 import type { AppEnv, C, Deps, User } from '../deps.ts';
@@ -15,8 +15,8 @@ export const member = new Hono<AppEnv>();
 /** 段階ごとに開ける場所。ここに無い場所は、最後の段階(ready)の人だけが使える。 */
 const ALWAYS = /^\/(home|logout|me\/leave|start\/status)$/;
 const STEP: Record<S.Stage, RegExp> = {
-  basic: /^\/start\/basic$/, profile: /^\/start\/profile$/, privacy: /^\/start\/privacy$/, age: /^\/start\/age$/,
-  age_pending: /^\/(start\/status|me\/photo(\/delete)?)$/, waiting: /^\/(start\/status|me\/photo(\/delete)?|me\/edit)$/, suspended: /^\/(start\/status|me\/privacy)$/, ready: /^/,
+  basic: /^\/start\/basic$/, profile: /^\/start\/profile$/, privacy: /^\/start\/privacy$/, age: /^\/(start\/age|me\/(pay(\/.*)?|privacy))$/,
+  age_pending: /^\/(start\/status|me\/(photo(\/delete)?|pay(\/.*)?|privacy))$/, waiting: /^\/(start\/status|me\/photo(\/delete)?|me\/edit)$/, suspended: /^\/(start\/status|me\/(pay(\/.*)?|privacy))$/, ready: /^/,
 };
 const HOME: Record<S.Stage, string> = {
   basic: '/start/basic', profile: '/start/profile', privacy: '/start/privacy', age: '/start/age', age_pending: '/start/status', waiting: '/start/status', suspended: '/start/status', ready: '/search',
@@ -133,7 +133,7 @@ const addContact = async (d: Deps, me: string, email: string) => S.run(d, 'INSER
 member.get('/start/age', async (c) => {
   const d = c.get('deps'), f = c.get('user').gender === 'f', last = await S.one<{ status: string; reason: string | null }>(d, 'SELECT status,reason FROM age_checks WHERE user_id=? ORDER BY submitted_at DESC LIMIT 1', c.get('user').id);
   return Bare(c, '年齢確認', <><Steps n={4} />
-    <Flash bad text={last?.status === 'rejected' ? `前回の画像では確認できませんでした。理由: ${last.reason}` : last?.status === 'approved' ? '確認のため、書類の画像をもう一度送ってください。確認が終わるまで、ほかの会員には表示されません。使えなかった日数は、ご利用期間に足します。' : last?.status === 'expired' ? '72時間以内に確認できず、画像を消しました。お手数ですが、もう一度送ってください。' : null} />
+    <Flash bad text={last?.status === 'rejected' ? `前回の画像では確認できませんでした。理由: ${last.reason}` : last?.status === 'approved' ? '確認のため、書類の画像をもう一度送ってください。確認が終わるまで、ほかの会員には表示されません。使えなかった日数は、30日分まで、ご利用期間に足します。' : last?.status === 'expired' ? '72時間以内に確認できず、画像を消しました。お手数ですが、もう一度送ってください。' : null} />
     {last?.status === 'rejected' && FIXED_MISMATCH.includes(last.reason ?? '') ? <p class="flash">性別と生まれた年は、あとから変えられません。選び間違えたときは、<a href="/me/leave">退会</a>してから登録し直してください。</p> : null}
     <p>18歳以上であることを、書類の画像で確認します。{f ? '女性は無料でご利用いただけるため、性別も書類で確認します。' : null}</p>
     <div class="docguide"><div><h3>見えるようにする</h3><ul><li>生年月日</li><li>書類の名前</li><li>発行元</li>{f ? <li>性別</li> : null}</ul></div><div><h3>隠す</h3><ul><li>氏名と住所</li><li>顔写真</li><li>書類の番号</li></ul></div></div>
@@ -146,7 +146,7 @@ member.get('/start/age', async (c) => {
       <p class="flash bad" data-error hidden></p>
       <button class="btn wide" disabled>この画像を送る</button>
       <p class="note">隠した部分は、この端末の中で塗りつぶしてから送ります。元の画像は送られません。確認が終わるとすぐに消し、最長でも72時間で消えます。</p>
-    </form></>);
+    </form>{last ? <Held u={c.get('user')} /> : null}</>);
 });
 member.post('/start/age', async (c) => {
   const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody(), doc = pick(docTypesFor(u.gender), f.doc_type);
@@ -158,24 +158,26 @@ member.post('/start/age', async (c) => {
   if (!(await S.rateLimit(d, 'age:' + u.id, 5, 86400000))) return c.json({ error: '今日はもう送れません。明日お試しください。' }, 429);
   const id = randomId(), key = 'age/' + id;
   // 審査待ちは1人1件(表の決まり)。二重に送られた2枚目は登録に失敗し、画像も消える
-  const ok = await S.putFile(d, key, bytes, LIMITS.ageImageHours * 3600, async () => { await d.db.batch([
-    d.db.prepare('INSERT INTO age_checks (id,user_id,doc_type,file_key,submitted_at) VALUES (?,?,?,?,?)').bind(id, u.id, doc, key, d.now()),
-    d.db.prepare("UPDATE users SET age_status='pending' WHERE id=? AND age_status IN ('none','rejected')").bind(u.id)]); return true; });
+  const ok = await S.putFile(d, key, bytes, LIMITS.ageImageHours * 3600, async () => { const [r] = await d.db.batch([
+    d.db.prepare("INSERT INTO age_checks (id,user_id,doc_type,file_key,submitted_at) SELECT ?1,id,?3,?4,?5 FROM users WHERE id=?2 AND status='active' AND age_status IN ('none','rejected')").bind(id, u.id, doc, key, d.now()),
+    d.db.prepare("UPDATE users SET age_status='pending' WHERE id=? AND age_status IN ('none','rejected')").bind(u.id)]); return !!r!.meta.changes; });
   if (!ok && (await S.userById(d, u.id))?.age_status !== 'pending') return c.json({ error: '画像を受け取れませんでした。少し時間をおいてお試しください。' }, 500);
   return c.json({ to: '/start/status' });
 });
 
 member.get('/start/status', async (c) => {
   const d = c.get('deps'), u = c.get('user'), stage = S.stageOf(u);
-  if (stage === 'suspended') return Bare(c, 'ご利用の停止', <Empty title="現在、ご利用を停止しています"><p>利用規約に関わる確認を行っています。お問い合わせは{cfg(c).operator.mail}へお願いします。</p>{u.talk_ok ? <LinkRow href="/me/privacy" label="会話を残すことへの同意を見直す" /> : null}<Leave /></Empty>);
+  if (stage === 'suspended') return Bare(c, 'ご利用の停止', <Empty title="現在、ご利用を停止しています"><p>利用規約に関わる確認を行っています。お問い合わせは{cfg(c).operator.mail}へお願いします。</p><Held u={u} /><Leave /></Empty>);
   if (stage === 'waiting') {
     const n = (await S.one<{ n: number }>(d, `SELECT COUNT(*) AS n FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.gender='m' AND u.status='active' AND u.age_status='approved' AND u.admitted_at IS NULL AND u.queued_at<=?`, u.queued_at))!.n;
     return Bare(c, '順番待ち', <Empty title={`あなたの順番は${n}番目です`}><p>年齢確認は終わっています。男女の人数をそろえるため、女性の会員が増えたら、登録の早い順にご案内します。準備ができたらメールでお知らせします。</p><p>お待ちの間、料金はかかりません。</p>
       <LinkRow href="/me/edit" label="プロフィールを直す" /><LinkRow href="/me/photo" label="写真を用意する" /><Leave /></Empty>);
   }
   if (stage !== 'age_pending') return back(c, HOME[stage]);
-  return Bare(c, '確認中', <Empty title="書類の画像を受け取りました"><p>通常24時間以内に確認し、終わったらメールでお知らせします。画像は確認のあとすぐに消します。</p><LinkRow href="/me/photo" label="待っている間に写真を用意する" /><Leave /></Empty>);
+  return Bare(c, '確認中', <Empty title="書類の画像を受け取りました"><p>通常24時間以内に確認し、終わったらメールでお知らせします。画像は確認のあとすぐに消します。</p><LinkRow href="/me/photo" label="待っている間に写真を用意する" /><Held u={u} /><Leave /></Empty>);
 });
+/** 使えない間も、返金と同意の取り消しはできるようにする。 */
+const Held = ({ u }: { u: User }) => <>{u.gender === 'm' && u.admitted_at ? <LinkRow href="/me/pay" label="お支払いと返金" /> : null}{u.talk_ok ? <LinkRow href="/me/privacy" label="会話を残すことへの同意を見直す" /> : null}</>;
 const Leave = () => <p class="subs"><a class="sub" href="/me/leave">退会する</a></p>;
 
 // ---- さがす ----
@@ -389,6 +391,7 @@ const PHOTO_STATUS: Record<string, string> = { pending: '確認中', approved: '
 member.get('/me', async (c) => {
   const d = c.get('deps'), u = c.get('user'), p = (await getProfile(c))!, f = await myPhoto(c), paid = (u.paid_until ?? 0) > d.now();
   return Main(c, '/me', 'マイページ', <>
+    <Flash text={await S.setting(d, 'notice')} />
     <div class="mecard"><span class="ava big"><Face c={{ id: u.id, blur: f?.blur ?? null, nickname: p.nickname }} /></span><div><b>{p.nickname}</b><small>{ageBand(u.birth_year!, d.now())}・{p.area.replace(/\(.*/, '')}</small></div></div>
     {u.gender === 'm' ? <a class={`plan ${paid ? 'on' : ''}`} href="/me/pay"><b>{paid ? `${dayLabel(u.paid_until!)}までメッセージを使えます` : 'メッセージを使うにはお支払いが必要です'}</b><small>{paid ? '自動更新はありません' : `${d.config.periodDays}日間 ${yen(d.config.price)}`}</small></a> : null}
     <div class="list"><LinkRow href="/me/edit" label="プロフィール" /><LinkRow href="/me/photo" label="写真" note={f ? PHOTO_STATUS[f.status] : '未登録'} />{u.gender === 'm' ? <LinkRow href="/me/pay" label="お支払い" /> : null}<LinkRow href="/me/privacy" label="公開範囲とお知らせ" note={u.hidden ? 'いいねした相手だけ' : null} /><LinkRow href="/me/blocks" label="ブロックした方" /><LinkRow href="/safety" label="安全への取り組み" /><LinkRow href="/terms" label="利用規約" /></div>
@@ -482,9 +485,9 @@ member.post('/me/blocks/:id/delete', async (c) => { await S.run(c.get('deps'), '
 member.use('/me/pay', async (c, next) => (c.get('user').gender === 'm' ? next() : back(c, '/me')));
 member.use('/me/pay/*', async (c, next) => (c.get('user').gender === 'm' ? next() : back(c, '/me')));
 member.get('/me/pay', async (c) => {
-  const d = c.get('deps'), u = c.get('user'), cf = d.config, open = await openPayment(d, u.id), next = await nextPayment(d, u.id), paid = (u.paid_until ?? 0) > d.now();
+  const d = c.get('deps'), u = c.get('user'), cf = d.config, open = await openPayment(d, u.id), next = await nextPayment(d, u), paid = (u.paid_until ?? 0) > d.now(), ready = S.stageOf(u) === 'ready';
   const asks = await S.all<Refund>(d, 'SELECT * FROM refunds WHERE user_id=? AND done_at IS NULL', u.id);
-  const past = await S.all<Payment>(d, "SELECT * FROM payments WHERE user_id=? AND status IN ('confirmed','refunded') ORDER BY requested_at DESC LIMIT 12", u.id);
+  const past = await S.all<Payment>(d, "SELECT * FROM payments WHERE user_id=? AND status IN ('confirmed','refunding','refunded') ORDER BY requested_at DESC LIMIT 12", u.id);
   return Bare(c, 'お支払い', <>
     {paid ? <p class="flash">{dayLabel(u.paid_until!)}までメッセージを使えます。{next || open ? null : '続ける場合は、いま申し込むと残りの日数に足されます。'}</p> : null}
     {asks.map((x) => x.sent_at ? <p class="flash">{yen(x.amount)}の返金先を受け取りました。返金が終わったらメールでお知らせします。</p> : <p class="flash">{yen(x.amount)}の返金があります。<a href={`/refund/${x.id}`}>返金先を送る</a></p>)}
@@ -493,34 +496,38 @@ member.get('/me/pay', async (c) => {
       <p class="flash">振込の依頼人名を、お名前から会員番号 <b>{u.member_no}</b> に変えてください。どなたの入金かが分かり、こちらにお名前が残りません。</p>
       <ul class="notes"><li>入金を確認したら、24時間以内に使えるようにし、メールでお知らせします。</li><li>通帳や明細には、口座名義が残ります。家族と共有している口座からの振込にはご注意ください。</li><li>振込手数料はご負担ください。</li></ul>
       <form method="post" action="/me/pay/cancel" data-confirm="申込みを取り消します。すでに振り込んだ場合は、取り消さずにお待ちください。"><button class="btn line wide">申込みを取り消す</button></form></>
-      : next ? <><h2>次の期間</h2><p>{dayLabel(next.period_start!)}から{dayLabel(next.period_end!)}までの分も支払い済みです。先に払えるのは、次の1回分までです。</p>{asks.some((x) => x.payment_id === next.id) ? null : <form method="post" action="/me/pay/refund" data-confirm="始まっていない分を取りやめ、全額の返金を頼みます。"><button class="btn line wide">始まっていない分の返金を頼む</button></form>}</>
+      : next ? <><h2>次の期間</h2><p>{dayLabel(next.period_start!)}から{dayLabel(next.period_end!)}までの分も支払い済みです。先に払えるのは、次の1回分までです。</p><form method="post" action="/me/pay/refund" data-confirm="始まっていない分を取りやめ、全額の返金を頼みます。取りやめた分は、すぐに使えなくなります。"><button class="btn line wide">始まっていない分の返金を頼む</button></form></>
+      : !ready ? <p>いまは新しい申込みができません。確認が終わると申し込めます。</p>
       : <><div class="offer"><b>{yen(cf.price)}</b><span>{cf.periodDays}日間・税込</span></div><Rows rows={[['できること', 'マッチした相手とのメッセージ'], ['支払い方法', `銀行振込の前払い(申込みから${LIMITS.paymentWaitDays}日以内)`], ['自動更新', 'なし。期限が来ると終わります'], ['始まる日', '入金を確認した日。残りがあるときは、その続きから'], ['取り消し', '振り込む前なら、この画面からいつでもできます'], ['返金', '始まる前は全額。運営の都合で終えるときは残りの日数分。ご都合による途中の終了と、違反による強制退会では返金しません']]} />
         <form method="post" action="/me/pay"><button class="btn wide">{yen(cf.price)}で申し込む</button></form><p class="note">申し込むと、振込先を表示します。まだ支払いは発生しません。<a href="/law">特定商取引法に基づく表示</a></p></>}
-    {past.length ? <><h2>これまでのお支払い</h2><ul class="plain">{past.map((p) => <li><span>{p.received_day?.replaceAll('-', '/')}<small>{p.status === 'refunded' ? '返金済み' : `${dayLabel(p.period_start!)}〜${dayLabel(p.period_end!)}`}</small></span><b>{yen(p.amount)}</b></li>)}</ul></> : null}</>, { back: '/me' });
+    {past.length ? <><h2>これまでのお支払い</h2><ul class="plain">{past.map((p) => <li><span>{p.received_day?.replaceAll('-', '/')}<small>{p.status === 'refunded' ? '返金済み' : p.status === 'refunding' ? '返金の手続き中' : `${dayLabel(p.period_start!)}〜${dayLabel(p.period_end!)}`}</small></span><b>{yen(p.amount)}</b></li>)}</ul></> : null}</>, { back: '/me' });
 });
-member.post('/me/pay', async (c) => { const r = await requestPayment(c.get('deps'), c.get('user')); return back(c, r?.redirect ?? '/me/pay'); });
+member.post('/me/pay', async (c) => { if (S.stageOf(c.get('user')) !== 'ready') return back(c, '/me/pay'); const r = await requestPayment(c.get('deps'), c.get('user')); return back(c, r?.redirect ?? '/me/pay'); });
 member.post('/me/pay/refund', async (c) => {
-  const d = c.get('deps'), p = await nextPayment(d, c.get('user').id), r = p && (await askRefund(d, { payment: p.id }, p.amount, false));
-  return back(c, r?.ok ? `/refund/${r.id}` : '/me/pay');
+  const id = await cancelNext(c.get('deps'), c.get('user').id);
+  return back(c, id ? `/refund/${id}` : '/me/pay');
 });
 member.post('/me/pay/cancel', async (c) => { await S.run(c.get('deps'), "UPDATE payments SET status='cancelled' WHERE user_id=? AND status='waiting'", c.get('user').id); return back(c, '/me/pay'); });
 
 // ---- 退会 ----
 member.get('/me/leave', async (c) => {
-  const d = c.get('deps'), u = c.get('user'), next = await nextPayment(d, u.id), asked = next && (await S.one<{ sent_at: number | null }>(d, 'SELECT sent_at FROM refunds WHERE payment_id=? AND done_at IS NULL', next.id)), open = await openPayment(d, u.id), paid = u.gender === 'm' && (u.paid_until ?? 0) > d.now();
+  const d = c.get('deps'), u = c.get('user'), next = await nextPayment(d, u), open = await openPayment(d, u.id), paid = u.gender === 'm' && (u.paid_until ?? 0) > d.now();
   return Bare(c, '退会', <><h2>退会すると、すぐに消えるもの</h2><ul class="notes"><li>プロフィールと写真</li><li>いいねとマッチ</li><li>メールアドレス</li></ul>
     <h2>{LIMITS.endedTalkDays}日後に消えるもの</h2><p>メッセージは、お互いの画面からすぐに消えます。相手が通報できるように、会員番号、ニックネーム、アドレスの照合用の値と一緒に{LIMITS.endedTalkDays}日だけ残し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話を残すことに同意しているため、相手も同意している会話は${LIMITS.keptTalkDays}日まで残ります。残したくないときは、先に「公開範囲とお知らせ」で同意を外してください。` : null}</p>
-    <p>障害に備えた控えも、消してから7日でなくなります。通報を受けている場合は、その記録だけが解決から90日残ります。{u.gender === 'm' ? '支払いの記録は、会員番号と金額と日付だけを残します。' : ''}元に戻すことはできません。</p>
+    <p>障害に備えた控えも、消してから最長30日でなくなります。通報を受けている場合は、その記録だけが解決から90日残ります。{u.gender === 'm' ? '支払いの記録は、会員番号と金額と日付だけを残します。' : ''}元に戻すことはできません。</p>
     {paid ? <p class="flash bad">{dayLabel(next ? next.period_start! : u.paid_until!)}まで利用できます。いま退会しても、使い始めた期間の残りは返金しません。</p> : null}
-    {next ? <p class="flash bad">{dayLabel(next.period_start!)}からの分は、始まる前なので全額を返金します。{asked?.sent_at ? '返金先は受け取っています。このまま退会しても返金します。' : <>退会すると連絡できなくなるため、先に<a href="/me/pay">お支払いの画面</a>から返金先を送ってください。</>}</p> : null}
-    {open ? <p class="flash bad">振込の申込みがあります。もう振り込んだ場合は、確認が終わるまで退会しないでください。退会すると、どなたの入金かが分からなくなります。</p> : null}
+    {next ? <p class="flash bad">{dayLabel(next.period_start!)}からの分は、始まる前なので全額を返金します。退会のあとに、返金先を書く画面を案内します。</p> : null}
+    {open ? <p class="flash bad">振込の申込みがあります。もう振り込んだ場合は、確認が終わるまで退会しないでください。退会のあとに届いた入金は、お問い合わせをもらってから返金します。</p> : null}
     <form method="post" action="/me/leave" class="form"><label class="agree"><input type="checkbox" name="sure" value="1" required /><span>元に戻せないことを確認しました</span></label><button class="btn danger wide">退会する</button></form></>, { back: '/home' });
 });
 member.post('/me/leave', async (c) => {
   const d = c.get('deps');
   if (!(await c.req.parseBody()).sure) return back(c, '/me/leave');
-  if (c.get('user').status === 'suspended') await S.ban(d, c.get('user').email_hash); // 停止を、退会と登録し直しで逃れさせない
-  await S.leaveUser(d, c.get('user').id);
+  const u = c.get('user'); await cancelNext(d, u.id); // 始まる前の分は、返金の手続きに移す
+  const ask = await S.one<{ id: string }>(d, 'SELECT id FROM refunds WHERE user_id=? AND sent_at IS NULL AND done_at IS NULL LIMIT 1', u.id);
+  if (ask) await S.notifyMail(d, u, 'お手続きのお願い', `返金の手続きがあります。次の画面から、返金先を送ってください。\n\n${new URL(`/refund/${ask.id}`, c.req.url).href}`);
+  if (u.status === 'suspended') await S.ban(d, u.email_hash); // 停止を、退会と登録し直しで逃れさせない
+  await S.leaveUser(d, u.id);
   d.session.clear(c); d.session.remember?.(c, null);
-  return c.html(<Page config={cfg(c)}><Head title="退会しました" /><main class="pad"><Empty title="退会の手続きが終わりました"><p>プロフィール、写真、メールアドレスを消しました。ご利用ありがとうございました。</p></Empty></main></Page>);
+  return c.html(<Page config={cfg(c)}><Head title="退会しました" /><main class="pad"><Empty title="退会の手続きが終わりました"><p>プロフィール、写真、メールアドレスを消しました。ご利用ありがとうございました。</p>{ask ? <><p>返金があります。退会したので、この画面を閉じる前に返金先を送ってください。同じ番地をメールでも送りました。</p><a class="btn" href={`/refund/${ask.id}`}>返金先を送る</a></> : null}</Empty></main></Page>);
 });

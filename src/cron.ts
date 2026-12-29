@@ -4,6 +4,9 @@ import type { Deps, User } from './deps.ts';
 import { all, counts, dropFiles, dropLater, notifyMail, run, setSetting, tellDigest, tellReports, trySend } from './store.ts';
 import { jstDay } from './util.ts';
 
+/** SQL: 期限の案内を送ってよい人。?1 はいま、?2 は7日 */
+const ENDING = "u.status='active' AND u.suspended_at IS NULL AND u.paid_until>?1 AND u.paid_until-?1<=?2";
+
 /** 10分ごとに動かす。1回の仕事は小さくし、残りは次の回に回す。何度動いても結果は同じ。 */
 export async function housekeeping(d: Deps): Promise<void> {
   const now = d.now(), today = jstDay(now);
@@ -40,9 +43,10 @@ export async function housekeeping(d: Deps): Promise<void> {
     d.db.prepare('DELETE FROM rate_limits WHERE expires_at<=?').bind(now),
     d.db.prepare('DELETE FROM banned WHERE until<=?').bind(now),
     d.db.prepare("DELETE FROM reports WHERE (status='closed' AND closed_at<?1) OR created_at<?2").bind(now - LIMITS.evidenceDays * DAY, now - LIMITS.openReportDays * DAY),
-    // 終わった会話。7日を超えて残すのは、使う目的を示して、二人とも別に同意した分だけ。通報された会話は残さない
+    // 終わった会話。7日を超えて残すのは、使う目的を示して、二人とも別に同意した分だけ。通報された会話と、どちらかがブロックした会話は残さない(ブロックの一覧から相手をたどれるため)
     d.db.prepare(`DELETE FROM matches WHERE ended_at<?1 AND NOT (?2<>'' AND ended_at>=?3
-        AND (SELECT talk_ok FROM users WHERE id=a_id) IS ?2 AND (SELECT talk_ok FROM users WHERE id=b_id) IS ?2 AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.match_id=matches.id))`).bind(now - LIMITS.endedTalkDays * DAY, d.config.talkUse, now - LIMITS.keptTalkDays * DAY),
+        AND (SELECT talk_ok FROM users WHERE id=a_id) IS ?2 AND (SELECT talk_ok FROM users WHERE id=b_id) IS ?2 AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.match_id=matches.id)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=a_id AND b.to_id=b_id) OR (b.from_id=b_id AND b.to_id=a_id)))`).bind(now - LIMITS.endedTalkDays * DAY, d.config.talkUse, now - LIMITS.keptTalkDays * DAY),
     // 退会した人の番号など。7日で消し、残す会話があれば、だれの会話か分からない行だけを残す
     d.db.prepare("DELETE FROM users WHERE status='left' AND left_at<?1 AND NOT EXISTS (SELECT 1 FROM matches WHERE a_id=users.id OR b_id=users.id)").bind(now - LIMITS.endedTalkDays * DAY),
     d.db.prepare("DELETE FROM profiles WHERE user_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
@@ -51,7 +55,11 @@ export async function housekeeping(d: Deps): Promise<void> {
     d.db.prepare("UPDATE blocks SET to_id=NULL WHERE to_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
     d.db.prepare("UPDATE reports SET target_id=NULL WHERE target_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
     // 返金先は、返金が済まなくても決めた日数で消す
-    d.db.prepare('DELETE FROM refunds WHERE (sent_at IS NULL AND created_at<?1) OR (done_at IS NULL AND sent_at<?2) OR done_at<?3').bind(now - LIMITS.refundFormDays * DAY, now - LIMITS.refundKeepDays * DAY, now - 365 * DAY),
+    d.db.prepare("UPDATE refunds SET bank_enc=NULL, sent_at=NULL WHERE done_at IS NULL AND sent_at<? AND payment_id IN (SELECT id FROM payments WHERE status='refunding')").bind(now - LIMITS.refundKeepDays * DAY), // 取りやめた分は、もう一度書いてもらえるように依頼を残す
+    d.db.prepare("DELETE FROM refunds WHERE ((sent_at IS NULL AND created_at<?1) OR (done_at IS NULL AND sent_at<?2) OR done_at<?3) AND NOT (done_at IS NULL AND payment_id IS NOT NULL AND payment_id IN (SELECT id FROM payments WHERE status='refunding'))").bind(now - LIMITS.refundFormDays * DAY, now - LIMITS.refundKeepDays * DAY, now - 365 * DAY),
+    // お金の記録は、帳簿の保存期間のあとに消す。入金のなかった申込みは1年で消す
+    d.db.prepare("DELETE FROM payments WHERE requested_at<?1 OR (status IN ('expired','cancelled') AND requested_at<?2)").bind(now - LIMITS.ledgerDays * DAY, now - 365 * DAY),
+    d.db.prepare('DELETE FROM receipts WHERE created_at<?').bind(now - LIMITS.ledgerDays * DAY),
     d.db.prepare('DELETE FROM outbox WHERE at<?').bind(now - 3 * DAY),
     d.db.prepare('DELETE FROM usage WHERE day<?').bind(jstDay(now - 60 * DAY)),
     d.db.prepare('DELETE FROM mail_days WHERE day<?').bind(jstDay(now - 60 * DAY)),
@@ -64,8 +72,9 @@ export async function housekeeping(d: Deps): Promise<void> {
 
   let budget: number = LIMITS.mailsPerRun;
   // 送れなかったお知らせを送り直す
-  const late = await all<{ id: string; user_id: string; email_enc: string; subject: string; body_enc: string }>(d, 'SELECT o.*, u.email_enc FROM outbox o JOIN users u ON u.id=o.user_id WHERE o.next_at<=? ORDER BY o.next_at LIMIT ?', now, budget);
+  const late = await all<{ id: string; user_id: string; email_enc: string; subject: string; body_enc: string; stale: number }>(d, `SELECT o.*, u.email_enc, (o.subject='${DUE}' AND NOT (${ENDING})) AS stale FROM outbox o JOIN users u ON u.id=o.user_id WHERE o.next_at<=?1 ORDER BY o.next_at LIMIT ?3`, now, 7 * DAY, budget);
   for (const o of late) {
+    if (o.stale) { await run(d, 'DELETE FROM outbox WHERE id=?', o.id); continue; } // 送り直しを待つ間に、期限や状態が変わった
     const r = await trySend(d, { id: o.user_id, email_enc: o.email_enc }, o.subject, await d.keys.open('outbox:' + o.id, o.body_enc), 'other');
     if (r === 'full') break;
     // 届かないアドレスが1つあっても、ほかの人の分を止めない。間をあけて送り直し、3日でやめる
@@ -76,7 +85,7 @@ export async function housekeeping(d: Deps): Promise<void> {
   // 利用期限の案内(7日前と当日)。続きを支払い済みの人、利用を止めている人、返金した人には送らない
   const due = await all<User & { pid: string; step: number }>(d, `SELECT u.*, y.id AS pid, CASE WHEN u.paid_until-?1<=?2 THEN 2 ELSE 1 END AS step
     FROM users u JOIN payments y ON y.user_id=u.id AND y.status='confirmed' AND y.period_end=u.paid_until
-    WHERE u.status='active' AND u.suspended_at IS NULL AND u.paid_until>?1 AND u.paid_until-?1<=?3 AND y.reminded<CASE WHEN u.paid_until-?1<=?2 THEN 2 ELSE 1 END LIMIT ?4`, now, DAY, 7 * DAY, budget);
+    WHERE ${ENDING.replaceAll('?2', '?3')} AND y.reminded<CASE WHEN u.paid_until-?1<=?2 THEN 2 ELSE 1 END LIMIT ?4`, now, DAY, 7 * DAY, budget);
   for (const u of due) {
     await run(d, 'UPDATE payments SET reminded=? WHERE id=?', u.step, u.pid);
     await notifyMail(d, u, DUE, `ご利用期限は${jstDay(u.paid_until!).replaceAll('-', '/')}です。\n自動更新はありません。続ける場合は、ログインしてお手続きください。`);
@@ -88,13 +97,13 @@ export async function housekeeping(d: Deps): Promise<void> {
   if (!hourly || hour < 9 || hour >= 21 || budget <= 0) return;
   const people = await all<User>(d, `SELECT u.* FROM users u WHERE u.notify=1 AND u.status='active' AND u.age_status='approved'
     AND (u.gender='f' OR u.admitted_at IS NOT NULL) AND COALESCE(u.notified_day,'')<?1 AND COALESCE(u.seen_day,'')<?1
-    AND (EXISTS (SELECT 1 FROM likes l JOIN users x ON x.id=l.from_id WHERE l.to_id=u.id AND l.created_at>u.likes_seen_at AND x.status='active'
+    AND (EXISTS (SELECT 1 FROM likes l JOIN users x ON x.id=l.from_id WHERE l.to_id=u.id AND l.created_at>u.likes_seen_at AND x.status='active' AND x.age_status='approved'
           AND NOT EXISTS (SELECT 1 FROM likes k WHERE k.from_id=u.id AND k.to_id=l.from_id) AND NOT EXISTS (SELECT 1 FROM passes z WHERE z.from_id=u.id AND z.to_id=l.from_id)
           AND NOT EXISTS (SELECT 1 FROM hidden_contacts h WHERE h.user_id=x.id AND h.email_hash=u.email_hash)
           AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_hash=x.email_hash) OR (b.from_id=x.id AND b.to_hash=u.email_hash)))
       OR EXISTS (SELECT 1 FROM matches m JOIN users x ON x.id=m.last_sender
           WHERE m.ended_at IS NULL AND (m.a_id=u.id OR m.b_id=u.id) AND m.last_sender<>u.id
-          AND x.status='active'
+          AND x.status='active' AND x.age_status='approved'
           AND m.last_at>CASE WHEN m.a_id=u.id THEN m.a_read_at ELSE m.b_read_at END
           AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_hash=x.email_hash) OR (b.from_id=x.id AND b.to_hash=u.email_hash))))
     LIMIT ?2`, today, budget);

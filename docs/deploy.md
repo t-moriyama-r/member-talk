@@ -41,7 +41,7 @@
 1. D1とKVを作り、`wrangler.jsonc` の `TODO` を置き換える
 2. `npx wrangler d1 migrations apply DB --remote`
 3. 秘密の値を `npx wrangler secret put 名前` で入れる(下の表)
-4. `npm test` と `npm run check:release` を通してから、`npm run build:client`、`npx wrangler deploy`
+4. `npm run build:client`、`npm test`、`npm run check:release` の順に通してから、`npx wrangler deploy`
 
 | 値 | 中身 |
 |---|---|
@@ -60,7 +60,7 @@
 | Access(`/admin`) | 公開後も残す。運営者のアドレスに絞り、二段階認証を必須にする |
 | Turnstile | 種類は「管理対象」。[無料で、回数の上限はない](https://developers.cloudflare.com/turnstile/plans/) |
 | WAFのカスタムルール(無料は5つまで) | 日本以外からのアクセスを止める |
-| レート制限(無料は1つ、10秒単位、IPごと) | すべてのパスを対象に、10秒で100回を目安にする。アプリの側で断っても、その呼び出しは[1日10万回の無料枠](https://developers.cloudflare.com/workers/platform/limits/)に数えられるため、手前で止める。`/login` は、アプリの回数の上限とTurnstileでも守る。たくさんの場所から続けて開かれると、これだけでは防ぎきれず、その日は止まることがある(請求にはならない)。そのときはカスタムルールで相手を止めるか、有料プランに切り替える |
+| レート制限(無料は1つ、10秒単位、IPごと) | すべてのパスを対象に、10秒で100回を目安にする。アプリの側で断っても、その呼び出しは[1日10万回の無料枠](https://developers.cloudflare.com/workers/platform/limits/)に数えられるため、手前で止める。`/login` は、アプリの回数の上限とTurnstileでも守る |
 | DDoS対策 | 標準で有効 |
 | 通知 | 使用量の知らせを有効にする |
 

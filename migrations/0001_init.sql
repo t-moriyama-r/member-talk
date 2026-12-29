@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS users (
   admitted_at INTEGER,                 -- 男性を案内した時刻
   paid_until INTEGER,
   suspended_at INTEGER,                -- 利用を止めた時刻か、書類の出し直しを頼んだ時刻。違反がなかったとき、使えなかった日数を期間に足す
+  money_op TEXT NOT NULL DEFAULT '',   -- 最後に行った、お金か状態の操作の印。同時に動いた操作を見つけるために使う
   hidden INTEGER NOT NULL DEFAULT 0,   -- 1: いいねした相手とマッチした相手にだけ表示
   notify INTEGER NOT NULL DEFAULT 1,
   notified_day TEXT,
@@ -168,7 +169,7 @@ CREATE TABLE IF NOT EXISTS payments (
   member_no TEXT NOT NULL,
   provider TEXT NOT NULL,
   amount INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting','confirmed','expired','cancelled','refunded')),
+  status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting','confirmed','expired','cancelled','refunding','refunded')),
   requested_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   received_day TEXT,
@@ -238,6 +239,8 @@ CREATE INDEX IF NOT EXISTS blocks_to_id ON blocks (to_id);
 CREATE INDEX IF NOT EXISTS reports_from ON reports (reporter_id);
 CREATE INDEX IF NOT EXISTS reports_target ON reports (target_id);
 CREATE INDEX IF NOT EXISTS payments_user ON payments (user_id);
+CREATE INDEX IF NOT EXISTS reports_match ON reports (match_id);
+CREATE INDEX IF NOT EXISTS audit_at ON audit_log (at);
 CREATE INDEX IF NOT EXISTS outbox_user ON outbox (user_id);
 CREATE INDEX IF NOT EXISTS matches_ended ON matches (ended_at) WHERE ended_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS users_left ON users (left_at) WHERE left_at IS NOT NULL;
