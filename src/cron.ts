@@ -37,7 +37,13 @@ export async function housekeeping(d: Deps): Promise<void> {
     d.db.prepare('DELETE FROM rate_limits WHERE expires_at<=?').bind(now),
     d.db.prepare('DELETE FROM banned WHERE until<=?').bind(now),
     d.db.prepare("DELETE FROM reports WHERE (status='closed' AND closed_at<?1) OR created_at<?2").bind(now - LIMITS.evidenceDays * DAY, now - LIMITS.openReportDays * DAY),
-    d.db.prepare('DELETE FROM matches WHERE ended_at<?').bind(now - LIMITS.endedTalkDays * DAY),
+    // 終わった会話。7日を超えて残すのは、使う目的を示して、二人とも別に同意した分だけ。取り消した人の分は次の回で消える
+    d.db.prepare(`DELETE FROM matches WHERE ended_at<?1 AND NOT (?2=1 AND ended_at>=?3
+        AND (SELECT talk_ok_at FROM users WHERE id=a_id) IS NOT NULL AND (SELECT talk_ok_at FROM users WHERE id=b_id) IS NOT NULL)`).bind(now - LIMITS.endedTalkDays * DAY, d.config.talkUse ? 1 : 0, now - LIMITS.keptTalkDays * DAY),
+    // 退会した人の番号など。7日で消し、残す会話があれば、だれの会話か分からない行だけを残す
+    d.db.prepare("DELETE FROM users WHERE status='left' AND left_at<?1 AND NOT EXISTS (SELECT 1 FROM matches WHERE a_id=users.id OR b_id=users.id)").bind(now - LIMITS.endedTalkDays * DAY),
+    d.db.prepare("DELETE FROM profiles WHERE user_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
+    d.db.prepare("UPDATE users SET left_hash=NULL, member_no='left:'||id WHERE status='left' AND left_at<?1 AND left_hash IS NOT NULL").bind(now - LIMITS.endedTalkDays * DAY),
     d.db.prepare('DELETE FROM outbox WHERE at<?').bind(now - 3 * DAY),
     d.db.prepare('DELETE FROM usage WHERE day<?').bind(jstDay(now - 60 * DAY)),
     d.db.prepare('DELETE FROM mail_days WHERE day<?').bind(jstDay(now - 60 * DAY)),
@@ -75,12 +81,12 @@ export async function housekeeping(d: Deps): Promise<void> {
     AND (EXISTS (SELECT 1 FROM likes l JOIN users x ON x.id=l.from_id WHERE l.to_id=u.id AND l.created_at>u.likes_seen_at AND x.status='active'
           AND NOT EXISTS (SELECT 1 FROM likes k WHERE k.from_id=u.id AND k.to_id=l.from_id)
           AND NOT EXISTS (SELECT 1 FROM hidden_contacts h WHERE h.user_id=x.id AND h.email_hash=u.email_hash)
-          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_id=x.id) OR (b.from_id=x.id AND b.to_id=u.id)))
+          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_hash=x.email_hash) OR (b.from_id=x.id AND b.to_hash=u.email_hash)))
       OR EXISTS (SELECT 1 FROM matches m JOIN users x ON x.id=m.last_sender
           WHERE m.ended_at IS NULL AND (m.a_id=u.id OR m.b_id=u.id) AND m.last_sender<>u.id
           AND NOT EXISTS (SELECT 1 FROM hidden_contacts h WHERE h.user_id=x.id AND h.email_hash=u.email_hash) AND x.status='active'
           AND m.last_at>CASE WHEN m.a_id=u.id THEN m.a_read_at ELSE m.b_read_at END
-          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_id=x.id) OR (b.from_id=x.id AND b.to_id=u.id))))
+          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_hash=x.email_hash) OR (b.from_id=x.id AND b.to_hash=u.email_hash))))
     LIMIT ?2`, today, budget);
   for (const u of people) {
     if ((await notifyMail(d, u, 'お知らせがあります', undefined, 'news')) === 'full') break; // 枠が足りなければ、次の日に送る。届かない人は今日の分を終えたことにし、ほかの人を待たせない

@@ -81,12 +81,13 @@ export function start(root: ParentNode, net: Net): () => void {
     let busy = false, touched = Date.now();
     const check = async () => {
       if (busy || document.visibilityState !== 'visible' || !list.isConnected) return;
-      busy = true;
+      busy = true; let again = false;
       try {
         const seq = [...list.querySelectorAll<HTMLElement>('[data-seq]')].at(-1)?.dataset.seq ?? '0', day = [...list.querySelectorAll<HTMLElement>('[data-day]')].at(-1)?.dataset.day ?? '';
         const r = await net.get(`${list.dataset.chat}?after=${seq}&day=${day}`);
-        if (r.status === 200) { list.insertAdjacentHTML('beforeend', await r.text()); down(); }
+        if (r.status === 200) { list.insertAdjacentHTML('beforeend', await r.text()); down(); again = r.headers.get('X-More') === '1'; }
       } catch { /* 次の回にもう一度 */ } finally { busy = false; }
+      if (again) void check(); // 続きがあれば、すぐに読む
     };
     const seen = () => { touched = Date.now(); }, shown = () => { seen(); void check(); };
     const t = setInterval(() => { if (Date.now() - touched < 600_000) void check(); }, 60_000);

@@ -83,7 +83,7 @@ async function boot() {
   for (const [k, t] of Object.entries(info.tokens)) sess[k] = { t }; sess.new = {}; sess.admin = {};
   Object.assign(url, { misaki: '/search', kenji: '/search', new: '/', admin: '/admin' });
 }
-const LIST = (): [string, string, string][] => [['new', '/', '最初の画面'], ['new', '/login', 'ログイン・登録'], ['s_basic', '/start/basic', '基本の情報'], ['s_profile', '/start/profile', 'プロフィール'], ['s_age', '/start/age', '年齢確認'], ['s_status', '/start/status', '確認中'], ['s_wait', '/start/status', '男性の順番待ち'],
+const LIST = (): [string, string, string][] => [['new', '/', '最初の画面'], ['new', '/login', 'ログイン・登録'], ['s_basic', '/start/basic', '基本の情報'], ['s_profile', '/start/profile', 'プロフィール'], ['s_privacy', '/start/privacy', '公開範囲'], ['s_age', '/start/age', '年齢確認'], ['s_status', '/start/status', '確認中'], ['s_wait', '/start/status', '男性の順番待ち'],
   ['misaki', '/search', 'さがす'], ['misaki', `/u/${info.ids.m1}`, '相手のプロフィール'], ['misaki', '/likes', 'お相手から'], ['misaki', '/talk', 'メッセージの一覧'], ['misaki', `/talk/${info.match}`, 'メッセージ'], ['kenji', `/talk/${info.match}`, '男性が支払う前'], ['kenji', '/me/pay', 'お支払い'], ['misaki', '/me', 'マイページ'], ['misaki', '/me/photo', '写真'], ['misaki', '/me/privacy', '公開範囲とお知らせ'], ['misaki', `/u/${info.ids.m1}/report`, '通報・ブロック'], ['misaki', '/me/leave', '退会']];
 async function gallery() {
   const g = $('#gallery'); g.replaceChildren();
