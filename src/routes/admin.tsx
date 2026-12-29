@@ -1,0 +1,211 @@
+import { Hono } from 'hono';
+import type { Child } from 'hono/jsx';
+import { confirmPayment, recordRefund, type Payment } from '../billing.ts';
+import { AGE_REJECT, DAY, LIMITS, REPORT_CATEGORIES } from '../config.ts';
+import type { AppEnv, C } from '../deps.ts';
+import * as S from '../store.ts';
+import { ageBand, dateTimeLabel, dayLabel, jstDay, pick, yen } from '../util.ts';
+import { Empty, Flash, Page, Rows } from '../views/ui.tsx';
+
+// 会話を読む画面、いいねや足あとや会員を作る機能、会員数を書き換える設定は、ここには置かない。
+export const admin = new Hono<AppEnv>();
+
+admin.use('*', async (c, next) => {
+  const who = await c.get('deps').admin(c);
+  if (!who) return (await S.sessionUser(c.get('deps'), c.get('deps').session.read(c))) ? c.notFound() : c.redirect('/login', 303); // ほかの知らないアドレスと同じ応答にする
+  c.set('admin', who);
+  await next();
+});
+
+const MENU = [['/admin', 'やること'], ['/admin/age', '年齢確認'], ['/admin/photos', '写真'], ['/admin/payments', '入金'], ['/admin/queue', '順番待ち'], ['/admin/reports', '通報'], ['/admin/member', '会員'], ['/admin/settings', '設定'], ['/admin/log', '記録']] as const;
+const Shell = (c: C, on: string, title: string, body: Child, bad?: string | null) => c.html(
+  <Page config={c.get('deps').config} wide cls="adm"><header class="admhead"><b>管理</b><nav>{MENU.map(([h, t]) => <a href={h} class={on === h ? 'on' : ''}>{t}</a>)}</nav></header><main class="pad"><h1>{title}</h1><Flash text={bad} bad />{body}</main></Page>, bad ? 400 : 200);
+const back = (c: C, to: string) => c.redirect(to, 303);
+const waited = (c: C, at: number) => { const h = Math.floor((c.get('deps').now() - at) / 3600000); return h < 1 ? '1時間以内' : `${h}時間前`; };
+
+admin.get('/', async (c) => {
+  const d = c.get('deps'), now = d.now();
+  const n = (await S.one<Record<'age' | 'photo' | 'pay' | 'report' | 'late', number>>(d, `SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending') AS age, (SELECT COUNT(*) FROM photos WHERE status='pending') AS photo,
+    (SELECT COUNT(*) FROM payments WHERE status='waiting') AS pay, (SELECT COUNT(*) FROM reports WHERE status='open') AS report, (SELECT COUNT(*) FROM reports WHERE status='open' AND created_at<?) AS late`, now - LIMITS.reportHours * 3600000))!;
+  const k = await S.counts(d), [signups, messaging] = [await S.setting(d, 'signups_open'), await S.setting(d, 'messaging_open')];
+  const m = (await S.one<{ paying: number; month: number }>(d, `SELECT (SELECT COUNT(*) FROM users WHERE gender='m' AND paid_until>?1) AS paying, (SELECT COALESCE(SUM(amount),0) FROM payments WHERE status='confirmed' AND received_day>=?2) AS month`, now, jstDay(now).slice(0, 8) + '01'))!;
+  const todo = ([['/admin/reports', '通報', n.report, '24時間以内に確認'], ['/admin/age', '年齢確認', n.age, '72時間で画像が消えます'], ['/admin/payments', '入金の確認', n.pay, '24時間以内に確認'], ['/admin/photos', '写真の確認', n.photo, ''], ['/admin/queue', '案内できる男性', k.slots, `順番待ち ${k.queue}人`]] as const);
+  return Shell(c, '/admin', 'やること', <>
+    {d.missing?.length ? <div class="flash bad"><b>まだ公開されていません。次の{d.missing.length}つを入れてください。</b><ul>{d.missing.map((x) => <li>{x}</li>)}</ul></div> : d.open === false ? <p class="flash">公開の準備ができています。OPEN を 1 にすると、だれでも開けるようになります。</p> : null}
+    {n.late ? <p class="flash bad">24時間を過ぎた通報が{n.late}件あります。対応できない間は、<a href="/admin/settings">新しい登録とメッセージを止めてください</a>。</p> : null}
+    {signups !== '1' || messaging !== '1' ? <p class="flash">{[signups !== '1' && '新しい登録', messaging !== '1' && 'メッセージの送信'].filter(Boolean).join('と')}を止めています。<a href="/admin/settings">設定を開く</a></p> : null}
+    {d.level ? <p class="flash bad">今日の使用量が上限の80%を超えたため、新しい登録と写真の追加を止めています。朝9時に再開します。</p> : null}
+    <ul class="todo">{todo.map(([h, t, v, s]) => <li><a href={h} class={v ? 'has' : ''}><b>{v}</b><span>{t}<small>{s}</small></span></a></li>)}</ul>
+    <h2>いまの人数</h2><Rows rows={[['女性(年齢確認済み)', `${k.women}人`], ['男性(案内済み)', `${k.men}人`], ['男性(順番待ち)', `${k.queue}人`], ['お支払い中の男性', `${m.paying}人`], ['今月の入金', yen(m.month)]]} /></>);
+});
+
+// ---- 年齢確認 ----
+admin.get('/age', async (c) => {
+  const d = c.get('deps'), rows = await S.all<{ id: string; doc_type: string; submitted_at: number; gender: string; birth_year: number; member_no: string }>(d,
+    `SELECT a.id,a.doc_type,a.submitted_at,u.gender,u.birth_year,u.member_no FROM age_checks a JOIN users u ON u.id=a.user_id WHERE a.status='pending' ORDER BY a.submitted_at LIMIT 20`);
+  return Shell(c, '/admin/age', '年齢確認', rows.length ? <><p>生年月日、書類の名前、発行元の3つが見えるかを確かめます。女性は、性別も見ます。承認か却下を押すと、画像はすぐに消えます。</p>{rows.map((r) => <article class="case">
+    <img class="doc" src={`/admin/age/${r.id}/image`} alt="提出された書類の画像" />
+    <div><Rows rows={[['会員番号', r.member_no], ['申告', `${r.birth_year}年生まれ・${r.gender === 'f' ? '女性' : '男性'}`], ['書類', r.doc_type], ['届いた時刻', `${dateTimeLabel(r.submitted_at)}(${waited(c, r.submitted_at)})`]]} />
+      <form method="post" action={`/admin/age/${r.id}`} class="form"><label for={`d-${r.id}`}>画像の生年月日</label><input id={`d-${r.id}`} name="birth" type="date" required max={jstDay(d.now())} /><p class="note">18歳以上かと、申告の年と合うかを自動で照合します。日付は保存しません。</p>{r.gender === 'f' ? <label class="agree"><input type="checkbox" name="female" value="1" required /><span>書類の性別が女性になっている</span></label> : null}<button class="btn" name="do" value="ok">{r.gender === 'f' ? '18歳以上の女性と確認した' : '18歳以上と確認した'}</button></form>
+      <form method="post" action={`/admin/age/${r.id}`} class="form inline"><select name="reason" aria-label="却下の理由">{AGE_REJECT.map((x) => <option>{x}</option>)}</select><button class="btn line" name="do" value="no">却下する</button></form>
+      <form method="post" action={`/admin/age/${r.id}`} data-confirm="18歳未満として登録を消し、同じメールアドレスでの再登録を1年間止めます。"><button class="btn danger small" name="do" value="minor">18歳未満だった</button></form></div></article>)}</>
+    : <Empty title="確認待ちはありません" />, c.req.query('e') === '3' ? '書類の性別が女性になっているかを見て、印を付けてください。写っていないか、違うときは却下してください。' : c.req.query('e') === '2' ? 'その生年月日では、まだ18歳になっていません。日付を見直し、正しければ「18歳未満だった」を押してください。' : c.req.query('e') ? '画像の生年月日が、申告された年と合いません。却下するか、日付を見直してください。' : null);
+});
+admin.get('/age/:id/image', async (c) => {
+  const d = c.get('deps'), a = await S.one<{ file_key: string | null; member_no: string }>(d, "SELECT a.file_key,u.member_no FROM age_checks a JOIN users u ON u.id=a.user_id WHERE a.id=? AND a.status='pending'", c.req.param('id'));
+  const sealed = a?.file_key ? await d.files.get(a.file_key) : null;
+  if (!a || !sealed) return c.notFound();
+  await S.audit(d, c.get('admin'), '書類の画像を開いた', a.member_no);
+  return c.body(await d.keys.openBytes(a.file_key!, sealed), 200, { 'Content-Type': 'image/jpeg' });
+});
+const isAdult = (birth: string, today: string) => { const [y, m, dd] = birth.split('-') as [string, string, string]; return `${Number(y) + 18}-${m}-${dd}` <= today; };
+admin.post('/age/:id', async (c) => {
+  const d = c.get('deps'), f = await c.req.parseBody(), id = c.req.param('id'), now = d.now(), today = jstDay(now);
+  const a = await S.one<{ file_key: string | null; user_id: string; birth_year: number; gender: string; member_no: string; email_hash: string }>(d,
+    "SELECT a.file_key,a.user_id,u.birth_year,u.gender,u.member_no,u.email_hash FROM age_checks a JOIN users u ON u.id=a.user_id WHERE a.id=? AND a.status='pending'", id);
+  if (!a) return back(c, '/admin/age');
+  const birth = String(f.birth ?? '');
+  const minor = f.do === 'minor'; // 日付の打ち間違いで消さないよう、登録を消すのは専用のボタンだけ
+  if (f.do === 'ok' && (!/^\d{4}-\d{2}-\d{2}$/.test(birth) || Number(birth.slice(0, 4)) !== a.birth_year)) return back(c, '/admin/age?e=1');
+  if (f.do === 'ok' && !isAdult(birth, today)) return back(c, '/admin/age?e=2');
+  if (f.do === 'ok' && a.gender === 'f' && !f.female) return back(c, '/admin/age?e=3');
+  if (!minor && f.do !== 'ok' && f.do !== 'no') return back(c, '/admin/age');
+  if (a.file_key) await d.files.delete([a.file_key]); // 判断より先に画像を消す
+  if (minor) {
+    await S.ban(d, a.email_hash);
+    await S.deleteUser(d, a.user_id);
+    await S.audit(d, c.get('admin'), '18歳未満のため登録を消した', a.member_no);
+    return back(c, '/admin/age');
+  }
+  const ok = f.do === 'ok', reason = ok ? null : (pick(AGE_REJECT, f.reason) ?? AGE_REJECT[0]);
+  await d.db.batch([
+    d.db.prepare('UPDATE age_checks SET status=?, reason=?, file_key=NULL, decided_at=? WHERE id=?').bind(ok ? 'approved' : 'rejected', reason, now, id),
+    ok ? d.db.prepare("UPDATE users SET age_status='approved', age_checked_day=?, queued_at=CASE WHEN gender='m' THEN COALESCE(queued_at,?) END WHERE id=?").bind(today, now, a.user_id)
+      : d.db.prepare("UPDATE users SET age_status='rejected' WHERE id=?").bind(a.user_id),
+  ]);
+  await S.audit(d, c.get('admin'), ok ? '年齢確認を承認した' : `年齢確認を却下した: ${reason}`, a.member_no);
+  const u = await S.userById(d, a.user_id);
+  if (u) await S.notifyMail(d, u, ok ? '確認が終わりました' : 'お手続きのお願い');
+  return back(c, '/admin/age');
+});
+
+// ---- 写真 ----
+admin.get('/photos', async (c) => {
+  const d = c.get('deps'), rows = await S.all<{ user_id: string; member_no: string; blur: string; level: number; clear_key: string }>(d, "SELECT f.user_id,f.blur,f.level,f.clear_key,u.member_no FROM photos f JOIN users u ON u.id=f.user_id WHERE f.status='pending' ORDER BY f.created_at LIMIT 12");
+  return Shell(c, '/admin/photos', '写真の確認', rows.length ? <><p>裸や下着、18歳未満に見える人、他人や有名人、連絡先が写っているものは使えません。ぼかした写真で本人が分からないかも見ます。</p><div class="photos">{rows.map((r) => <article class="case col"><div class="two"><img src={`/admin/photos/${r.user_id}?k=${encodeURIComponent(r.clear_key)}`} alt="はっきりした写真" /><img src={`data:image/jpeg;base64,${r.blur}`} alt="ぼかした写真" /></div><p>会員番号 {r.member_no}・ぼかし {r.level}</p><form method="post" action={`/admin/photos/${r.user_id}`} class="inline"><input type="hidden" name="seen" value={r.clear_key} /><button class="btn small" name="do" value="ok">使える</button><button class="btn line small" name="do" value="no">使えない</button></form></article>)}</div></> : <Empty title="確認待ちの写真はありません" />);
+});
+admin.get('/photos/:id', async (c) => {
+  const d = c.get('deps'), p = await S.one<{ clear_key: string }>(d, "SELECT clear_key FROM photos WHERE user_id=? AND clear_key=? AND status='pending'", c.req.param('id'), c.req.query('k') ?? ''), sealed = p && (await d.files.get(p.clear_key));
+  return sealed ? c.body(await d.keys.openBytes(p.clear_key, sealed), 200, { 'Content-Type': 'image/jpeg' }) : c.notFound();
+});
+admin.post('/photos/:id', async (c) => {
+  const d = c.get('deps'), f = await c.req.parseBody(), ok = f.do === 'ok', id = c.req.param('id');
+  const p = await S.one<{ clear_key: string }>(d, "UPDATE photos SET status=? WHERE user_id=? AND clear_key=? AND status='pending' RETURNING clear_key", ok ? 'approved' : 'rejected', id, String(f.seen ?? '')); // 見た写真だけを通す
+  if (p) { if (!ok) await d.files.delete([p.clear_key]); await S.audit(d, c.get('admin'), ok ? '写真を承認した' : '写真を却下した', (await S.userById(d, id))?.member_no); }
+  return back(c, '/admin/photos');
+});
+
+// ---- 入金 ----
+const PAY: Record<Payment['status'], string> = { waiting: '入金待ち', confirmed: '確認済み', expired: '期限切れ', cancelled: '取り消し', refunded: '返金済み' };
+const Payments = async (c: C, bad?: string) => {
+  const d = c.get('deps'), q = (c.req.query('no') ?? '').replace(/\D/g, '').slice(0, 8);
+  const open = await S.all<Payment>(d, "SELECT * FROM payments WHERE (status IN ('waiting','expired') OR (status='cancelled' AND (user_id IS NULL OR ?1<>''))) AND (?1='' OR member_no=?1) AND requested_at>?2 ORDER BY status DESC, requested_at LIMIT 50", q, d.now() - 60 * DAY);
+  const done = await S.all<Payment>(d, "SELECT * FROM payments WHERE status IN ('confirmed','refunded') AND (?1='' OR member_no=?1) ORDER BY confirmed_at DESC LIMIT 30", q);
+  return Shell(c, '/admin/payments', '入金の確認', <>
+    <p>銀行の入金明細の依頼人名(会員番号)と金額を見て、確定します。確定すると{d.config.periodDays}日分が使えるようになり、本人にメールが届きます。</p>
+    <form method="get" action="/admin/payments" class="inline"><input name="no" inputmode="numeric" value={q} placeholder="会員番号でさがす" aria-label="会員番号" /><button class="btn line small">さがす</button></form>
+    {open.length ? <div class="scroll"><table><thead><tr><th>会員番号</th><th>申込み</th><th>状態</th><th>受け取った金額と日付</th></tr></thead><tbody>{open.map((p) => <tr><td class="no">{p.member_no}</td><td>{dayLabel(p.requested_at)}</td><td>{p.user_id ? PAY[p.status] : '退会済み'}</td><td>{!p.user_id ? <form method="post" action={`/admin/payments/${p.id}/refund`} class="inline" data-confirm="退会のあとに振り込まれた分です。銀行で返金を済ませてから記録してください。"><input name="amount" inputmode="numeric" required size={7} aria-label="返金した金額" /><button class="btn line small">返金を記録する</button></form> : <form method="post" action={`/admin/payments/${p.id}/confirm`} class="inline"><input name="amount" inputmode="numeric" required size={7} aria-label="受け取った金額" placeholder={String(p.amount)} /><input name="day" type="date" required value={jstDay(d.now())} max={jstDay(d.now())} aria-label="入金日" /><button class="btn small">確定する</button></form>}</td></tr>)}</tbody></table></div> : <Empty title="入金待ちの申込みはありません" />}
+    <h2>確定した入金</h2>{done.length ? <div class="scroll"><table><thead><tr><th>会員番号</th><th>入金日</th><th>金額</th><th>期間</th><th>返金の記録</th></tr></thead><tbody>{done.map((p) => <tr><td class="no">{p.member_no}</td><td>{p.received_day}</td><td>{yen(p.amount)}</td><td>{p.period_start ? `${dayLabel(p.period_start)}〜${dayLabel(p.period_end!)}` : ''}</td><td>{p.status === 'refunded' ? `${yen(p.refund_amount!)} 返金済み` : <form method="post" action={`/admin/payments/${p.id}/refund`} class="inline" data-confirm="銀行で返金を済ませてから記録してください。残りの期間は使えなくなります。"><input name="amount" inputmode="numeric" required size={7} aria-label="返金した金額" /><button class="btn line small">記録する</button></form>}</td></tr>)}</tbody></table></div> : <p>まだありません。</p>}</>, bad);
+};
+admin.get('/payments', (c) => Payments(c));
+admin.post('/payments/:id/:do{confirm|refund}', async (c) => {
+  const d = c.get('deps'), f = await c.req.parseBody(), id = c.req.param('id'), n = Number(String(f.amount ?? '').normalize('NFKC').replace(/[,円\s]/g, '') || NaN), refund = c.req.param('do') === 'refund';
+  const day = String(f.day ?? '');
+  if (!refund && day > jstDay(d.now())) return Payments(c, '入金日が先の日付になっています。');
+  const r = refund ? await recordRefund(d, id, n) : await confirmPayment(d, id, n, day);
+  if (!r.ok) return Payments(c, r.reason);
+  const p = await S.one<Payment>(d, 'SELECT * FROM payments WHERE id=?', id);
+  await S.audit(d, c.get('admin'), `${refund ? '返金を記録した' : '入金を確定した'}: ${yen(n)}`, p?.member_no);
+  return back(c, '/admin/payments');
+});
+
+// ---- 順番待ち ----
+admin.get('/queue', async (c) => {
+  const d = c.get('deps'), k = await S.counts(d);
+  return Shell(c, '/admin/queue', '順番待ち', <>
+    <p>年齢確認を終えた女性が{k.gate}人になるまで、男性は案内できません。そのあとも、案内できるのは女性の人数の半分までです。</p>
+    <Rows rows={[['女性', `${k.women}人(案内を始める人数 ${k.gate}人)`], ['案内済みの男性', `${k.men}人`], ['順番待ちの男性', `${k.queue}人`], ['いま案内できる人数', `${k.slots}人`]]} />
+    {k.slots ? <form method="post" action="/admin/queue" class="inline"><input name="n" type="number" min="1" max={Math.min(k.slots, LIMITS.admitPerRun)} value={Math.min(k.slots, 10)} aria-label="人数" /><button class="btn">人を、早い順に案内する</button></form> : <p class="flash">いま案内できる男性はいません。</p>}</>);
+});
+admin.post('/queue', async (c) => { const d = c.get('deps'), n = await S.admitMen(d, Number((await c.req.parseBody()).n)); if (n) await S.audit(d, c.get('admin'), `男性を${n}人案内した`); return back(c, '/admin/queue'); });
+
+// ---- 通報 ----
+interface Report { id: string; reporter_id: string | null; target_id: string | null; target_no: string; target_hash: string | null; category: string; detail_enc: string | null; evidence_enc: string | null; status: string; action: string | null; created_at: number; closed_at: number | null }
+admin.get('/reports', async (c) => {
+  const d = c.get('deps'), rows = await S.all<Report>(d, "SELECT * FROM reports ORDER BY status='closed', CASE WHEN status='open' THEN (category<>?) END, CASE WHEN status='open' THEN created_at END, closed_at DESC LIMIT 50", REPORT_CATEGORIES[0]);
+  return Shell(c, '/admin/reports', '通報', rows.length ? <ul class="plain">{rows.map((r) => <li class={r.status}><a href={`/admin/reports/${r.id}`}><span><b>{r.category}</b><small>会員番号 {r.target_no}・{dateTimeLabel(r.created_at)}</small></span></a><em class={r.status === 'open' ? 'chip warn' : 'chip'}>{r.status === 'open' ? `未対応・${waited(c, r.created_at)}` : r.action}</em></li>)}</ul> : <Empty title="通報はありません" />);
+});
+admin.get('/reports/:id', async (c) => {
+  const d = c.get('deps'), r = await S.one<Report>(d, 'SELECT * FROM reports WHERE id=?', c.req.param('id'));
+  if (!r) return c.notFound();
+  const detail = r.detail_enc ? await d.keys.open('report:' + r.id, r.detail_enc) : null, ev = r.evidence_enc ? (JSON.parse(await d.keys.open('evidence:' + r.id, r.evidence_enc)) as { by: string; at: number; text: string }[]) : null;
+  if (ev) await S.audit(d, c.get('admin'), '通報に添えられた会話を開いた', r.target_no);
+  const past = (await S.one<{ n: number }>(d, 'SELECT COUNT(*) AS n FROM reports WHERE target_no=? AND id<>?', r.target_no, r.id))!.n;
+  return Shell(c, '/admin/reports', r.category, <>
+    <Rows rows={[['通報された会員', <a href={`/admin/member?no=${r.target_no}`}>{r.target_no}</a>], ['ほかの通報', `${past}件`], ['届いた時刻', dateTimeLabel(r.created_at)], ['くわしい内容', detail ?? 'なし'], ['状態', r.status === 'open' ? '未対応' : `${r.action}(${dayLabel(r.closed_at!)})`]]} />
+    <h2>添えられた会話</h2>{ev ? <ul class="evidence">{ev.map((m) => <li class={m.by === '相手' ? 'target' : ''}><small>{m.by}・{dateTimeLabel(m.at)}</small><p>{m.text}</p></li>)}</ul> : <p>通報した人は会話を添えていません。会話を読むことはできません。</p>}
+    {r.status === 'open' ? <form method="post" action={`/admin/reports/${r.id}`} class="actions"><button class="btn line" name="do" value="none">問題なしとして閉じる</button><button class="btn line" name="do" value="warn">警告を送る</button><button class="btn line" name="do" value="suspend">利用を停止する</button><button class="btn danger" name="do" value="ban">強制退会にする</button></form> : null}
+    <p class="note">強制退会は、相手の情報を消し、同じメールアドレスでの再登録を1年間止めます。18歳未満が関わる場合や犯罪のおそれがある場合は、消す前に警察へ相談してください。</p></>);
+});
+const ACTION: Record<string, string> = { none: '問題なし', warn: '警告', suspend: '利用停止', ban: '強制退会' };
+admin.post('/reports/:id', async (c) => {
+  const d = c.get('deps'), act = String((await c.req.parseBody()).do), label = ACTION[act], now = d.now();
+  if (!label) return back(c, '/admin/reports');
+  const r = await S.one<Report>(d, "UPDATE reports SET status='closed', action=?, closed_at=? WHERE id=? AND status='open' RETURNING *", label, now, c.req.param('id'));
+  if (!r) return back(c, '/admin/reports');
+  const t = r.target_id ? await S.userById(d, r.target_id) : null;
+  if (act === 'warn' && t) await S.notifyMail(d, t, '大切なお知らせ', '利用規約に反するおそれのある行為について、ほかの方からお知らせがありました。規約をもう一度ご確認ください。続く場合は、ご利用を停止します。');
+  if (act === 'suspend' && t) await S.run(d, "UPDATE users SET status='suspended' WHERE id=?", t.id);
+  if (act === 'ban') {
+    if (r.target_hash) await S.ban(d, r.target_hash); // 先に退会していても、登録し直していても効く
+    const now2 = r.target_hash ? await S.one<{ id: string }>(d, 'SELECT id FROM users WHERE email_hash=?', r.target_hash) : null;
+    for (const id of new Set([t?.id, now2?.id])) if (id) await S.deleteUser(d, id);
+  }
+  await S.audit(d, c.get('admin'), `通報を処理した: ${label}`, r.target_no);
+  return back(c, '/admin/reports');
+});
+
+// ---- 会員 ----
+admin.get('/member', async (c) => {
+  const d = c.get('deps'), no = (c.req.query('no') ?? '').normalize('NFKC').replace(/\D/g, '').slice(0, 8), u = no ? await S.userByNo(d, no) : null, stage = u ? S.stageOf(u) : null;
+  const S_LABEL: Record<S.Stage, string> = { basic: '登録の途中', profile: '登録の途中', age: '年齢確認の前', age_pending: '年齢確認の審査中', waiting: '順番待ち', suspended: '利用停止中', ready: '利用中' };
+  return Shell(c, '/admin/member', '会員', <><form method="get" action="/admin/member" class="inline"><input name="no" inputmode="numeric" value={no} placeholder="会員番号" aria-label="会員番号" /><button class="btn">さがす</button></form>
+    {no && !u ? <p>この番号の会員はいません。退会した可能性があります。</p> : null}
+    {u ? <><Rows rows={[['状態', S_LABEL[stage!]], ['申告', u.gender ? `${u.gender === 'f' ? '女性' : '男性'}・${ageBand(u.birth_year!, d.now())}` : '未入力'], ['登録した日', dayLabel(u.created_at)], ['最後に使った日', u.seen_day ?? 'なし'], ['利用期限', u.gender === 'm' ? (u.paid_until ? dateTimeLabel(u.paid_until) : '支払いなし') : '女性のため無料']]} />
+      <form method="post" action={`/admin/member/${u.member_no}`} class="actions">{u.status === 'active' ? <button class="btn danger" name="do" value="suspend">利用を停止する</button> : <button class="btn" name="do" value="resume">利用を再開する</button>}</form><p class="note">メールアドレス、いいね、会話の相手と内容は、この画面には出ません。</p></> : null}</>);
+});
+admin.post('/member/:no', async (c) => {
+  const d = c.get('deps'), no = c.req.param('no'), stop = (await c.req.parseBody()).do !== 'resume';
+  if (await S.run(d, 'UPDATE users SET status=? WHERE member_no=?', stop ? 'suspended' : 'active', no)) await S.audit(d, c.get('admin'), stop ? '利用を停止した' : '利用を再開した', no);
+  return back(c, `/admin/member?no=${no}`);
+});
+
+// ---- 設定と記録 ----
+admin.get('/settings', async (c) => {
+  const d = c.get('deps'), v = Object.fromEntries((await S.all<{ k: string; v: string }>(d, 'SELECT k,v FROM settings')).map((r) => [r.k, r.v]));
+  const sw = (k: string, t: string, s: string) => <label class="switch"><span><b>{t}</b><small>{s}</small></span><input type="checkbox" name={k} value="1" checked={v[k] === '1'} /></label>;
+  return Shell(c, '/admin/settings', '設定', <form method="post" action="/admin/settings" class="form box">
+    {sw('signups_open', '新しい登録を受け付ける', '通報や年齢確認を見られない日は外します')}{sw('messaging_open', 'メッセージの送信を受け付ける', '外すと、読むことだけできます')}{sw('show_counts', 'トップページに会員数を出す', '年齢確認を終えた実際の人数を出します。数字は書き換えられません')}
+    <label for="women_gate">男性の案内を始める女性の人数</label><input id="women_gate" name="women_gate" type="number" min="1" max="1000" value={v.women_gate} /><button class="btn">保存する</button></form>);
+});
+admin.post('/settings', async (c) => {
+  const d = c.get('deps'), f = await c.req.parseBody();
+  for (const k of ['signups_open', 'messaging_open', 'show_counts']) await S.setSetting(d, k, f[k] ? '1' : '0');
+  const g = Math.floor(Number(f.women_gate)); if (g >= 1 && g <= 1000) await S.setSetting(d, 'women_gate', String(g));
+  await S.audit(d, c.get('admin'), '設定を変えた');
+  return back(c, '/admin/settings');
+});
+admin.get('/log', async (c) => {
+  const rows = await S.all<{ actor: string; action: string; target: string | null; at: number }>(c.get('deps'), 'SELECT * FROM audit_log ORDER BY seq DESC LIMIT 100');
+  return Shell(c, '/admin/log', '操作の記録', rows.length ? <div class="scroll"><table><thead><tr><th>時刻</th><th>操作</th><th>会員番号</th><th>操作した人</th></tr></thead><tbody>{rows.map((r) => <tr><td>{dateTimeLabel(r.at)}</td><td>{r.action}</td><td class="no">{r.target}</td><td>{r.actor}</td></tr>)}</tbody></table></div> : <Empty title="まだ記録はありません" />);
+});
