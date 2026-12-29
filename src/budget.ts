@@ -101,7 +101,7 @@ export class MemberBudget {
     if (v.pend.read * 20 < this.max.read && v.pend.written * 20 < this.max.written) return;
     const p = v.pend; v.pend = { read: 0, written: 0 }; v.base = { read: v.base.read + p.read, written: v.base.written + p.written };
     // 退会した直後は、会員の行がないので書かない
-    await db.prepare(`INSERT INTO member_usage (user_id,day,read,written) SELECT id,?2,?3,?4 FROM users WHERE id=?1
+    await db.prepare(`INSERT INTO member_usage (user_id,day,read,written) SELECT id,?2,?3,?4 FROM users WHERE id=?1 AND status<>'left'
       ON CONFLICT(user_id,day) DO UPDATE SET read=read+?3, written=written+?4`).bind(id, v.day, p.read, p.written).run();
   }
 }

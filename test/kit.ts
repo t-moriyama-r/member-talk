@@ -42,11 +42,12 @@ export async function kit() {
   const codeOf = (email: string) => mails.findLast((m) => m.to === email)!.text.match(/\d{6}/)![0];
   let n = 0;
   async function login(email: string) { const p = new Person(email); clock.t += 31000; await p.req('/login', { email }); await p.req('/login/verify', { email, code: codeOf(email) }); const u = q('SELECT id,member_no FROM users ORDER BY created_at DESC, rowid DESC').find(Boolean); const row = q('SELECT id,member_no FROM users WHERE email_hash=?', await keys.hash('email', email))[0] ?? u; p.id = row?.id; p.no = row?.member_no; return p; }
-  async function person(g: 'f' | 'm', o: { nickname?: string; area?: string; year?: number; upto?: 'basic' | 'profile' | 'age' | 'approved' | 'ready'; about?: string } = {}) {
+  async function person(g: 'f' | 'm', o: { nickname?: string; area?: string; year?: number; upto?: 'basic' | 'profile' | 'privacy' | 'age' | 'approved' | 'ready'; about?: string } = {}) {
     const i = ++n, p = await login(`p${i}@example.test`), upto = o.upto ?? 'ready';
     if (upto === 'basic') return p;
     await p.req('/start/basic', { gender: g === 'f' ? '女性' : '男性', birth_year: String(o.year ?? 1988), adult: '1', married: '1', terms: '1' }); if (upto === 'profile') return p;
     await p.req('/start/profile', { nickname: o.nickname ?? `会員${i}`, area: o.area ?? '23区 西部', style: 'まずはメッセージから', topics: ['雑談'], about: o.about ?? 'よろしくお願いします' });
+    await p.req('/start/privacy', {}); if (upto === 'privacy') return p;
     await p.req('/start/age', { doc_type: g === 'f' ? 'マイナンバーカード(表面)' : '運転免許証', covered: '1', image: jpeg() }); if (upto === 'age') return p;
     await approve(p, `${o.year ?? 1988}-04-01`); if (upto === 'approved' || g === 'f') return p;
     e.db.prepare('UPDATE users SET admitted_at=? WHERE id=?').run(clock.t, p.id); return p;

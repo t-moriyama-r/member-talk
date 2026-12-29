@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
   email_enc TEXT NOT NULL,             -- 送信用(暗号化)
   gender TEXT CHECK (gender IN ('f','m')),
   birth_year INTEGER,
-  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended','left')), -- left: 退会した人。会話の行が残る間だけ、番号だけを残す
   age_status TEXT NOT NULL DEFAULT 'none' CHECK (age_status IN ('none','pending','approved','rejected')),
   age_checked_day TEXT,
   queued_at INTEGER,                   -- 男性が順番待ちに入った時刻
@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS users (
   seen_day TEXT,                       -- 最終ログインは日付だけ
   likes_seen_at INTEGER NOT NULL DEFAULT 0,
   terms_at INTEGER,
+  privacy_at INTEGER,                  -- 公開範囲を決めた時刻。決めるまで、ほかの会員に見えない
+  talk_ok TEXT,                        -- 会話を残して使うことに、別に同意したときの「使う目的」。目的が変わったら、同意していないものとして扱う。取り消すと NULL
+  left_at INTEGER,
+  left_hash TEXT,                      -- 退会した人の照合用の値。通報に備えて7日だけ残す
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS users_search ON users (gender, status, age_status, seen_day DESC, id);
@@ -101,7 +105,7 @@ CREATE TABLE IF NOT EXISTS matches (
   b_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   a_read_at INTEGER NOT NULL DEFAULT 0,
   b_read_at INTEGER NOT NULL DEFAULT 0,
-  ended_at INTEGER,                    -- 終わった会話。画面からはすぐ消え、通報に備えて7日だけ残す
+  ended_at INTEGER,                    -- 終わった会話の印(論理削除)。画面からはすぐ消える。行は、通報に備えて7日、二人とも同意していればもっと長く残る
   created_at INTEGER NOT NULL,
   last_at INTEGER NOT NULL,
   last_sender TEXT,                    -- 未読の判定用。メッセージの表を読まずに済む
@@ -113,18 +117,23 @@ CREATE INDEX IF NOT EXISTS matches_b ON matches (b_id);
 CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
-  sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sender_id TEXT NOT NULL,             -- 会話と一緒に消えるので、外部キーは付けない(会員を消すたびに、この表を端から読むことになる)
   body_enc TEXT NOT NULL,              -- 本文は暗号化。管理画面に読む機能はない
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_match ON messages (match_id, seq);
 
+-- 相手はアドレスの照合用の値で持つ。相手が退会して登録し直しても、ブロックが続く
 CREATE TABLE IF NOT EXISTS blocks (
+  id TEXT PRIMARY KEY,
   from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  PRIMARY KEY (from_id, to_id)
+  to_hash TEXT NOT NULL,
+  to_id TEXT REFERENCES users(id) ON DELETE SET NULL, -- ブロックしたときの登録。通報に使う
+  label TEXT NOT NULL,                 -- ブロックしたときのニックネーム。登録し直しても変えない(登録し直したことが分からないように)
+  at INTEGER NOT NULL,
+  UNIQUE (from_id, to_hash)
 );
-CREATE INDEX IF NOT EXISTS blocks_to ON blocks (to_id);
+CREATE INDEX IF NOT EXISTS blocks_to ON blocks (to_hash);
 CREATE TABLE IF NOT EXISTS hidden_contacts (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -138,10 +147,11 @@ CREATE TABLE IF NOT EXISTS reports (
   reporter_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   target_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   target_no TEXT NOT NULL,
+  match_id TEXT,                       -- 会話を添えたときの会話。残して使う会話からは外す
   target_hash TEXT,                    -- 退会しても再登録を止められるように。解決から90日で行ごと消す
   category TEXT NOT NULL,
   detail_enc TEXT,
-  evidence_enc TEXT,                   -- 通報した人が添えると選んだ会話だけ
+  evidence TEXT,                       -- 通報した人が添えると選んだ会話だけ。本文は暗号化したまま写す
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
   action TEXT,
   created_at INTEGER NOT NULL,
@@ -190,3 +200,19 @@ CREATE TABLE IF NOT EXISTS member_usage (user_id TEXT NOT NULL REFERENCES users(
 CREATE TABLE IF NOT EXISTS mail_days (day TEXT PRIMARY KEY, member INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, fresh INTEGER NOT NULL DEFAULT 0, news INTEGER NOT NULL DEFAULT 0, other INTEGER NOT NULL DEFAULT 0, owner INTEGER NOT NULL DEFAULT 0);
 -- 枠が足りないか、送るのに失敗したお知らせ。次の定期処理で送り直し、3日で消す
 CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subject TEXT NOT NULL, body_enc TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, at INTEGER NOT NULL);
+
+-- 会員や終わった会話を消すとき、表を端から読まないための索引
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
+CREATE INDEX IF NOT EXISTS sessions_end ON sessions (expires_at);
+CREATE INDEX IF NOT EXISTS rate_end ON rate_limits (expires_at);
+CREATE INDEX IF NOT EXISTS age_user ON age_checks (user_id);
+CREATE INDEX IF NOT EXISTS grants_viewer ON photo_grants (viewer_id);
+CREATE INDEX IF NOT EXISTS passes_to ON passes (to_id);
+CREATE INDEX IF NOT EXISTS blocks_to_id ON blocks (to_id);
+CREATE INDEX IF NOT EXISTS reports_from ON reports (reporter_id);
+CREATE INDEX IF NOT EXISTS reports_target ON reports (target_id);
+CREATE INDEX IF NOT EXISTS payments_user ON payments (user_id);
+CREATE INDEX IF NOT EXISTS outbox_user ON outbox (user_id);
+CREATE INDEX IF NOT EXISTS matches_ended ON matches (ended_at) WHERE ended_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS users_left ON users (left_at) WHERE left_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS users_paid ON users (paid_until) WHERE paid_until IS NOT NULL;

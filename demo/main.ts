@@ -83,7 +83,7 @@ async function boot() {
   for (const [k, t] of Object.entries(info.tokens)) sess[k] = { t }; sess.new = {}; sess.admin = {};
   Object.assign(url, { misaki: '/search', kenji: '/search', new: '/', admin: '/admin' });
 }
-const LIST = (): [string, string, string][] => [['new', '/', '最初の画面'], ['new', '/login', 'ログイン・登録'], ['s_basic', '/start/basic', '基本の情報'], ['s_profile', '/start/profile', 'プロフィール'], ['s_age', '/start/age', '年齢確認'], ['s_status', '/start/status', '確認中'], ['s_wait', '/start/status', '男性の順番待ち'],
+const LIST = (): [string, string, string][] => [['new', '/', '最初の画面'], ['new', '/login', 'ログイン・登録'], ['s_basic', '/start/basic', '基本の情報'], ['s_profile', '/start/profile', 'プロフィール'], ['s_privacy', '/start/privacy', '公開範囲'], ['s_age', '/start/age', '年齢確認'], ['s_status', '/start/status', '確認中'], ['s_wait', '/start/status', '男性の順番待ち'],
   ['misaki', '/search', 'さがす'], ['misaki', `/u/${info.ids.m1}`, '相手のプロフィール'], ['misaki', '/likes', 'お相手から'], ['misaki', '/talk', 'メッセージの一覧'], ['misaki', `/talk/${info.match}`, 'メッセージ'], ['kenji', `/talk/${info.match}`, '男性が支払う前'], ['kenji', '/me/pay', 'お支払い'], ['misaki', '/me', 'マイページ'], ['misaki', '/me/photo', '写真'], ['misaki', '/me/privacy', '公開範囲とお知らせ'], ['misaki', `/u/${info.ids.m1}/report`, '通報・ブロック'], ['misaki', '/me/leave', '退会']];
 async function gallery() {
   const g = $('#gallery'); g.replaceChildren();
@@ -100,5 +100,5 @@ function inbox() {
 document.querySelectorAll<HTMLButtonElement>('[data-actor]').forEach((b) => (b.onclick = () => { actor = b.dataset.actor as Actor; view('play'); void show(url[actor]); }));
 document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((b) => (b.onclick = () => view(b.dataset.view!)));
 $('#reset').onclick = async () => { await boot(); view('play'); await show(url[actor]); };
-$('#week').onclick = async () => { for (let i = 0; i < 7; i++) { offset += DAY; await housekeeping(deps); } for (const k in info.tokens) await deps.db.prepare('UPDATE sessions SET expires_at=?').bind(now() + 14 * DAY).run(); view('play'); await show(url[actor]); };
+$('#week').onclick = async () => { for (let i = 0; i < 7; i++) { offset += DAY; await housekeeping({ ...deps, now: () => Math.floor(deps.now() / 3600000) * 3600000 }); } for (const k in info.tokens) await deps.db.prepare('UPDATE sessions SET expires_at=?').bind(now() + 14 * DAY).run(); view('play'); await show(url[actor]); };
 boot().then(() => { $('#loading').hidden = true; view('play'); return show('/search'); }).catch((e) => { console.error(e); $('#loading').textContent = '試作版を始められませんでした。ページを読み込み直してください。'; });

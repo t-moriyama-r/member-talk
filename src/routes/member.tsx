@@ -3,7 +3,7 @@ import type { Child } from 'hono/jsx';
 import { openPayment, requestPayment, type Payment } from '../billing.ts';
 import { AREAS, docTypesFor, GENDER_MISMATCH, LIMITS, REPORT_CATEGORIES, STYLES, TIMES, TOPICS } from '../config.ts';
 import { b64, randomId } from '../crypto.ts';
-import type { AppEnv, C, User } from '../deps.ts';
+import type { AppEnv, C, Deps, User } from '../deps.ts';
 import { checkJpeg } from '../images.ts';
 import { checkMessage, checkProfile } from '../moderation.ts';
 import * as S from '../store.ts';
@@ -15,11 +15,11 @@ export const member = new Hono<AppEnv>();
 /** 段階ごとに開ける場所。ここに無い場所は、最後の段階(ready)の人だけが使える。 */
 const ALWAYS = /^\/(home|logout|me\/leave|start\/status)$/;
 const STEP: Record<S.Stage, RegExp> = {
-  basic: /^\/start\/basic$/, profile: /^\/start\/profile$/, age: /^\/start\/age$/,
-  age_pending: /^\/(start\/status|me\/photo(\/delete)?)$/, waiting: /^\/(start\/status|me\/photo(\/delete)?|me\/edit)$/, suspended: /^\/start\/status$/, ready: /^/,
+  basic: /^\/start\/basic$/, profile: /^\/start\/profile$/, privacy: /^\/start\/privacy$/, age: /^\/start\/age$/,
+  age_pending: /^\/(start\/status|me\/photo(\/delete)?)$/, waiting: /^\/(start\/status|me\/photo(\/delete)?|me\/edit)$/, suspended: /^\/(start\/status|me\/privacy)$/, ready: /^/,
 };
 const HOME: Record<S.Stage, string> = {
-  basic: '/start/basic', profile: '/start/profile', age: '/start/age', age_pending: '/start/status', waiting: '/start/status', suspended: '/start/status', ready: '/search',
+  basic: '/start/basic', profile: '/start/profile', privacy: '/start/privacy', age: '/start/age', age_pending: '/start/status', waiting: '/start/status', suspended: '/start/status', ready: '/search',
 };
 
 member.use('*', async (c, next) => {
@@ -60,7 +60,7 @@ member.post('/logout', async (c) => {
 });
 
 // ---- 登録 ----
-const Steps = ({ n }: { n: number }) => <ol class="prog" aria-label={`全3段階の${n}番目`}>{['基本の情報', 'プロフィール', '年齢確認'].map((t, i) => <li class={i + 1 < n ? 'done' : i + 1 === n ? 'on' : ''}>{t}</li>)}</ol>;
+const Steps = ({ n }: { n: number }) => <ol class="prog" aria-label={`全4段階の${n}番目`}>{['基本の情報', 'プロフィール', '公開範囲', '年齢確認'].map((t, i) => <li class={i + 1 < n ? 'done' : i + 1 === n ? 'on' : ''}>{t}</li>)}</ol>;
 
 const BasicForm = (c: C, bad?: string) => {
   const y = jstYear(c.get('deps').now()), cf = cfg(c);
@@ -109,11 +109,29 @@ const saveProfile = (c: C, p: Prof) => S.run(c.get('deps'), `INSERT INTO profile
 
 const StartProfile = (c: C, p: Partial<Prof>, bad?: string) => Bare(c, 'プロフィール', <><Steps n={2} /><Flash text={bad} bad /><form method="post" action="/start/profile" class="form"><ProfileFields p={p} /><button class="btn wide">次へ</button></form></>, { status: bad ? 400 : 200 });
 member.get('/start/profile', (c) => StartProfile(c, {}));
-member.post('/start/profile', async (c) => { const { p, bad } = await readProfile(c); if (bad) return StartProfile(c, p, bad); await saveProfile(c, p); return back(c, '/start/age'); });
+member.post('/start/profile', async (c) => { const { p, bad } = await readProfile(c); if (bad) return StartProfile(c, p, bad); await saveProfile(c, p); return back(c, '/start/privacy'); });
+
+// 公開範囲は、ほかの会員に見え始める前に決めてもらう
+const StartPrivacy = (c: C, f: { hidden?: boolean; emails?: string[] } = {}, bad?: string) => Bare(c, '公開範囲', <><Steps n={3} /><Flash text={bad} bad />
+  <form method="post" action="/start/privacy" class="form">
+    <p>年齢確認が終わると、ほかの会員にプロフィールが見えます。その前に、見せる範囲を決めます。あとから変えられます。</p>
+    <label class="switch"><span><b>いいねした相手にだけ表示する</b><small>検索に出なくなります。いいねした相手と、マッチした相手だけが見られます</small></span><input type="checkbox" name="hidden" value="1" checked={f.hidden} /></label>
+    <fieldset><legend>知人に見せない(任意)</legend><p class="note">知っている人のメールアドレスを入れておくと、その人が登録しても、あなたのことは表示されません。別のアドレスで登録した場合は見えます。アドレスは元に戻せない形に変えて保存します。</p>
+      {[0, 1, 2].map((i) => <input name="emails" type="email" autocomplete="off" aria-label={`知人のメールアドレス ${i + 1}`} placeholder="知人のメールアドレス" value={f.emails?.[i]} />)}</fieldset>
+    <button class="btn wide">次へ</button></form></>, { status: bad ? 400 : 200 });
+member.get('/start/privacy', (c) => StartPrivacy(c));
+member.post('/start/privacy', async (c) => {
+  const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody({ all: true }), raw = [f.emails ?? []].flat().map(String).filter((x) => x.trim()).slice(0, 3), list = raw.map((x) => normalizeEmail(x));
+  if (list.some((x) => !x)) return StartPrivacy(c, { hidden: !!f.hidden, emails: raw }, 'メールアドレスの形が正しくないものがあります。');
+  for (const e of list) await addContact(d, u.id, e!);
+  await S.run(d, 'UPDATE users SET hidden=?, privacy_at=? WHERE id=?', f.hidden ? 1 : 0, d.now(), u.id);
+  return back(c, '/start/age');
+});
+const addContact = async (d: Deps, me: string, email: string) => S.run(d, 'INSERT OR IGNORE INTO hidden_contacts (id,user_id,email_hash,hint) VALUES (?,?,?,?)', randomId(), me, await d.keys.hash('email', email), maskEmail(email));
 
 member.get('/start/age', async (c) => {
   const d = c.get('deps'), f = c.get('user').gender === 'f', last = await S.one<{ status: string; reason: string | null }>(d, 'SELECT status,reason FROM age_checks WHERE user_id=? ORDER BY submitted_at DESC LIMIT 1', c.get('user').id);
-  return Bare(c, '年齢確認', <><Steps n={3} />
+  return Bare(c, '年齢確認', <><Steps n={4} />
     <Flash bad text={last?.status === 'rejected' ? `前回の画像では確認できませんでした。理由: ${last.reason}` : last?.status === 'expired' ? '72時間以内に確認できず、画像を消しました。お手数ですが、もう一度送ってください。' : null} />
     {last?.status === 'rejected' && last.reason === GENDER_MISMATCH ? <p class="flash">性別はあとから変えられません。選び間違えたときは、<a href="/me/leave">退会</a>してから登録し直してください。</p> : null}
     <p>18歳以上であることを、書類の画像で確認します。{f ? '女性は無料でご利用いただけるため、性別も書類で確認します。' : null}</p>
@@ -148,7 +166,7 @@ member.post('/start/age', async (c) => {
 
 member.get('/start/status', async (c) => {
   const d = c.get('deps'), u = c.get('user'), stage = S.stageOf(u);
-  if (stage === 'suspended') return Bare(c, 'ご利用の停止', <Empty title="現在、ご利用を停止しています"><p>利用規約に関わる確認を行っています。お問い合わせは{cfg(c).operator.mail}へお願いします。</p><Leave /></Empty>);
+  if (stage === 'suspended') return Bare(c, 'ご利用の停止', <Empty title="現在、ご利用を停止しています"><p>利用規約に関わる確認を行っています。お問い合わせは{cfg(c).operator.mail}へお願いします。</p>{u.talk_ok ? <LinkRow href="/me/privacy" label="会話を残すことへの同意を見直す" /> : null}<Leave /></Empty>);
   if (stage === 'waiting') {
     const n = (await S.one<{ n: number }>(d, `SELECT COUNT(*) AS n FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.gender='m' AND u.status='active' AND u.age_status='approved' AND u.admitted_at IS NULL AND u.queued_at<=?`, u.queued_at))!.n;
     return Bare(c, '順番待ち', <Empty title={`あなたの順番は${n}番目です`}><p>年齢確認は終わっています。男女の人数をそろえるため、女性の会員が増えたら、登録の早い順にご案内します。準備ができたらメールでお知らせします。</p><p>お待ちの間、料金はかかりません。</p>
@@ -234,12 +252,16 @@ member.get('/photo/:id', async (c) => {
 });
 
 // ---- 通報とブロック ----
-const ReportForm = (c: C, r: S.Reportable, bad?: string) => Bare(c, '通報・ブロック', <><Flash text={bad} bad />
+const ReportForm = (c: C, r: S.Reportable, bad?: string, near = Number(c.req.query('m')) || 0) => Bare(c, '通報・ブロック', <><Flash text={bad} bad />
   <form method="post" action={`/u/${r.id}/block`} class="form box" data-confirm={`${r.nickname}さんをブロックします。お互いに見えなくなり、メッセージも送れなくなります。`}><h2>ブロックする</h2><p>お互いのプロフィールとメッセージが見えなくなります。相手には知らせません。マイページから取り消せますが、これまでの会話は戻りません。</p><button class="btn line wide">ブロックする</button></form>
   <form method="post" action={`/u/${r.id}/report`} class="form box"><h2>通報する</h2><p>運営が24時間以内に確認します。通報したことは相手に伝わりません。</p>
     <label for="category">理由</label><Options name="category" all={REPORT_CATEGORIES} />
     <label for="detail">くわしい内容(任意)</label><textarea id="detail" name="detail" rows={4} maxlength={500}></textarea>
-    {r.match_id ? <label class="agree"><input type="checkbox" name="attach" value="1" /><span>直近{LIMITS.reportEvidenceMessages}件のメッセージを運営に見せる。運営が会話を読めるのは、ここで添えた分だけです</span></label> : null}
+    {r.match_id ? <fieldset><legend>運営に見せる会話</legend>
+      <label class="agree"><input type="radio" name="attach" value="0" checked={!near} /><span>見せない</span></label>
+      {LIMITS.reportEvidence.map((n) => <label class="agree"><input type="radio" name="attach" value={n} checked={!!near && n === LIMITS.reportEvidence[0]} /><span>新しいほうから{n}件</span></label>)}
+      {near ? <><input type="hidden" name="near" value={near} /><p class="note">選んだメッセージの前後{LIMITS.reportAround}件も一緒に見せます。</p></> : null}
+      <p class="note">運営が会話を読めるのは、ここで見せると選んだ分だけです。前のほうの会話を見せたいときは、そのページの「このあたりの会話を通報する」から進んでください。</p></fieldset> : null}
     <label class="agree"><input type="checkbox" name="block" value="1" checked /><span>一緒にブロックする</span></label>
     <button class="btn danger wide">通報する</button></form>
   <p class="note">危険を感じるときは110番へ。相談は警察相談専用電話 #9110 へつながります。</p></>, { back: r.match_id ? '/talk' : `/u/${r.id}`, status: bad ? 400 : 200 });
@@ -250,16 +272,17 @@ member.post('/u/:id/report', async (c) => {
   if (!cat) return ReportForm(c, r, '理由を選んでください。');
   if (!(await S.rateLimit(d, 'report:' + u.id, 10, 86400000))) return ReportForm(c, r, '今日の通報の上限に達しました。急ぐときは警察相談専用電話 #9110 へご相談ください。');
   const id = randomId(), detail = String(f.detail ?? '').trim().slice(0, 500);
-  const talk = f.attach && r.match_id ? (await S.messages(d, u.id, r.match_id, 0, LIMITS.reportEvidenceMessages)).map((m) => ({ by: m.mine ? '通報した人' : '相手', at: m.at, text: m.text })) : null;
-  await S.run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence_enc,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
-    id, u.id, r.id, r.member_no, r.email_hash, cat, detail ? await d.keys.seal('report:' + id, detail) : null, talk ? await d.keys.seal('evidence:' + id, JSON.stringify(talk)) : null, d.now());
-  if (f.block) await S.block(d, u.id, r.id);
+  const last = LIMITS.reportEvidence.find((n) => String(n) === f.attach), talk = last && r.match_id ? await S.evidence(d, u.id, r.match_id, last, Number(f.near) || 0) : null;
+  await S.run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,match_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+    id, u.id, r.id, r.member_no, r.email_hash, cat, detail ? await d.keys.seal('report:' + id, detail) : null, talk ? JSON.stringify(talk) : null, talk ? r.match_id : null, d.now());
+  if (f.block) await S.block(d, u.id, r);
   return Bare(c, '通報しました', <Empty title="通報を受け付けました"><p>24時間以内に確認します。ご協力ありがとうございます。</p><a class="btn line" href="/search">さがすに戻る</a></Empty>);
 });
 member.post('/u/:id/block', async (c) => {
-  const d = c.get('deps'), u = c.get('user'), r = await S.visibleCard(d, u.id, c.req.param('id'));
-  if (r) await S.block(d, u.id, r.id);
-  return back(c, '/search');
+  const d = c.get('deps'), u = c.get('user'), r = await S.reportable(d, u.id, c.req.param('id'));
+  if (!r) return Gone(c);
+  await S.block(d, u.id, r);
+  return Bare(c, 'ブロックしました', <Empty title={`${r.nickname}さんをブロックしました`}><p>お互いのプロフィールとメッセージは、もう見えません。相手が登録し直しても、同じメールアドレスなら見えないままです。</p><a class="btn line" href="/search">さがすに戻る</a></Empty>);
 });
 
 // ---- お相手から ----
@@ -296,7 +319,7 @@ async function Room(c: C, mid: string, bad?: string, draft?: string) {
   const d = c.get('deps'), u = c.get('user'), m = await S.matchFor(d, u.id, mid), r = m && (await S.visibleCard(d, u.id, m.other));
   if (!m || !r) return Gone(c);
   const paid = S.hasPaid(d, u), open = (await S.setting(d, 'messaging_open')) === '1';
-  const before = Number(c.req.query('before')) || undefined, list = paid ? await S.messages(d, u.id, mid, 0, LIMITS.messagesPerPage, before) : [];
+  const before = Number(c.req.query('before')) || undefined, list = paid ? await S.messages(d, u.id, mid, -1, LIMITS.messagesPerPage, before) : [];
   if (paid && !before && m.last_at > m.read_at) await S.markRead(d, u.id, mid, m.last_at);
   const grant = !!(await S.one(d, 'SELECT 1 FROM photo_grants WHERE owner_id=? AND viewer_id=?', u.id, r.id)), mine = !!(await S.one(d, 'SELECT 1 FROM photos WHERE user_id=?', u.id));
   return c.html(<Page config={cfg(c)} cls="room">
@@ -306,6 +329,7 @@ async function Room(c: C, mid: string, bad?: string, draft?: string) {
         <form method="post" action={`/talk/${mid}/photo`}><p>{mine ? (grant ? '相手に、はっきりした写真を見せています。' : '相手には、ぼかした写真だけが見えています。') : '写真はまだ登録していません。'}</p>{mine ? <button class="btn line small" name="show" value={grant ? 'off' : 'on'}>{grant ? 'ぼかしに戻す' : 'はっきりした写真を見せる'}</button> : <a class="btn line small" href="/me/photo">写真を登録する</a>}</form>
         <form method="post" action={`/talk/${mid}/end`} data-confirm="会話を終えます。お互いの画面からメッセージが消え、元に戻せません。"><p>会話を終えると、お互いの画面からメッセージが消えます。通報に備えて{LIMITS.endedTalkDays}日だけ保管し、そのあと消します。</p><button class="btn line small">会話を終える</button></form></details>
       {paid && (before || list.length === LIMITS.messagesPerPage) ? <p class="older">{list.length === LIMITS.messagesPerPage ? <a href={`/talk/${mid}?before=${list[0]!.seq}`}>前のメッセージ</a> : <span />}{before ? <a href={`/talk/${mid}`}>最新に戻る</a> : null}</p> : null}
+      {before && list.length ? <p class="older"><a href={`/u/${r.id}/report?m=${list[Math.floor(list.length / 2)]!.seq}`}>このあたりの会話を通報する</a></p> : null}
       {paid ? <ol class="msgs" data-chat={before ? undefined : `/talk/${mid}/new`}>{list.length ? <Bubbles list={list} /> : <li class="day">マッチしました。最初のメッセージを送りましょう</li>}</ol>
         : <Empty title={m.last_sender && m.last_sender !== u.id ? 'メッセージが届いています' : 'マッチしました'}><p>メッセージを読む、送るには、{cfg(c).periodDays}日間{yen(cfg(c).price)}のお支払いが必要です。自動更新はありません。</p><a class="btn" href="/me/pay">お支払いの方法を見る</a></Empty>}
     </main>
@@ -317,11 +341,12 @@ member.get('/talk/:mid', (c) => Room(c, c.req.param('mid')));
 member.get('/talk/:mid/new', async (c) => {
   const d = c.get('deps'), u = c.get('user'), mid = c.req.param('mid'), m = await S.matchFor(d, u.id, mid);
   if (!m || !S.hasPaid(d, u)) return c.body(null, 403);
-  if (m.last_at <= m.read_at) return c.body(null, 204);
   const list = await S.messages(d, u.id, mid, Number(c.req.query('after')) || 0);
-  if (!list.length) return c.body(null, 204);
-  await S.markRead(d, u.id, mid, m.last_at);
-  return c.html(<Bubbles list={list} prev={c.req.query('day')} />);
+  if (!list.length) { if (m.last_at > m.read_at) await S.markRead(d, u.id, mid, m.last_at); return c.body(null, 204); }
+  // 一度に読み切れないときは、読んだところまでを既読にし、続きがあることを画面に伝える
+  const more = list.length === LIMITS.messagesPerPage;
+  await S.markRead(d, u.id, mid, more ? Math.min(m.last_at - 1, list.at(-1)!.at) : m.last_at);
+  return c.html(<Bubbles list={list} prev={c.req.query('day')} />, 200, more ? { 'X-More': '1' } : {});
 });
 member.post('/talk/:mid', async (c) => {
   const d = c.get('deps'), u = c.get('user'), mid = c.req.param('mid'), text = String((await c.req.parseBody()).text ?? '').replace(/\r\n/g, '\n').trim();
@@ -396,51 +421,59 @@ member.post('/me/photo', async (c) => {
   // 読んだときの写真のままなら差し替える。同時に2枚送られたら、負けたほうは登録されず、画像も消える
   const ok = await S.putFile(d, key, clear, undefined, async () => {
     const [r] = await d.db.batch([
-      d.db.prepare(`INSERT INTO photos (user_id,clear_key,blur,bytes,level,status,created_at) VALUES (?1,?2,?3,?4,?5,'pending',?6)
+      d.db.prepare(`INSERT INTO photos (user_id,clear_key,blur,bytes,level,status,created_at) SELECT id,?2,?3,?4,?5,'pending',?6 FROM users WHERE id=?1 AND status='active'
         ON CONFLICT(user_id) DO UPDATE SET clear_key=?2, blur=?3, bytes=?4, level=?5, status='pending', created_at=?6 WHERE photos.clear_key=?7`).bind(u.id, key, b64(blur).replace(/-/g, '+').replace(/_/g, '/'), clear.length, Math.round(level), d.now(), old?.clear_key ?? ''),
       d.db.prepare('DELETE FROM photo_grants WHERE owner_id=?').bind(u.id), // 写真を替えたら、許可もやり直す
     ]);
     return !!r!.meta.changes;
   });
   if (!ok) return c.json({ error: '写真を保存できませんでした。画面を読み込み直してお試しください。' }, 409);
-  if (old) await d.files.delete([old.clear_key]);
+  await S.dropFiles(d, [old?.clear_key]);
   return c.json({ to: '/me/photo' });
 });
 member.post('/me/photo/delete', async (c) => {
   const d = c.get('deps'), u = c.get('user'), p = await S.one<{ clear_key: string }>(d, 'DELETE FROM photos WHERE user_id=? RETURNING clear_key', u.id);
   await S.run(d, 'DELETE FROM photo_grants WHERE owner_id=?', u.id);
-  if (p) await d.files.delete([p.clear_key]);
+  await S.dropFiles(d, [p?.clear_key]);
   return back(c, '/me/photo');
 });
 
 const PrivacyPage = async (c: C, bad?: string) => {
-  const u = (await S.userById(c.get('deps'), c.get('user').id))!, list = await S.all<{ id: string; hint: string }>(c.get('deps'), 'SELECT id,hint FROM hidden_contacts WHERE user_id=?', u.id);
+  const d = c.get('deps'), u = (await S.userById(d, c.get('user').id))!, list = await S.all<{ id: string; hint: string }>(c.get('deps'), 'SELECT id,hint FROM hidden_contacts WHERE user_id=?', u.id);
   return Bare(c, '公開範囲とお知らせ', <><Flash text={bad} bad />
     <form method="post" action="/me/privacy" class="form box">
       <label class="switch"><span><b>いいねした相手にだけ表示する</b><small>検索に出なくなります。いいねした相手と、マッチした相手だけが見られます</small></span><input type="checkbox" name="hidden" value="1" checked={!!u.hidden} /></label>
       <label class="switch"><span><b>お知らせをメールで受け取る</b><small>1日1通までです。件名は「お知らせがあります」で、内容は書きません</small></span><input type="checkbox" name="notify" value="1" checked={!!u.notify} /></label>
+      {d.config.talkUse ? <label class="switch"><span><b>終わった会話を残すことに同意する</b><small>使う目的: {d.config.talkUse}。二人とも同意した会話だけを、終わってから{LIMITS.keptTalkDays}日まで残します。同意しなくても、サービスは同じように使えます。外すと、残していた会話はすぐに消えます</small></span><input type="checkbox" name="talk_ok" value="1" checked={u.talk_ok === d.config.talkUse} /></label> : null}
       <button class="btn wide">保存する</button></form>
-    <div class="box"><h2>知人に見せない</h2><p>知っている人のメールアドレスを入れておくと、その人が登録していても、あなたのことは表示されません。その人が登録しているかどうかは、お知らせしません。アドレスは元に戻せない形に変えて保存します。</p>
+    <div class="box"><h2>知人に見せない</h2><p>知っている人のメールアドレスを入れておくと、その人が登録していても、あなたのことは表示されません。その人が登録しているかどうかは、お知らせしません。すでにマッチしている方には効きません。見せたくないときは、会話を終えるかブロックしてください。アドレスは元に戻せない形に変えて保存します。</p>
       <form method="post" action="/me/contacts" class="form"><label for="email">知人のメールアドレス</label><input id="email" name="email" type="email" required autocomplete="off" /><button class="btn line wide">追加する</button></form>
       {list.length ? <ul class="plain">{list.map((x) => <li><span>{x.hint}</span><form method="post" action={`/me/contacts/${x.id}/delete`}><button class="btn line small">外す</button></form></li>)}</ul> : null}</div></>, { back: '/me', status: bad ? 400 : 200 });
 };
 member.get('/me/privacy', (c) => PrivacyPage(c));
-member.post('/me/privacy', async (c) => { const f = await c.req.parseBody(); await S.run(c.get('deps'), 'UPDATE users SET hidden=?, notify=? WHERE id=?', f.hidden ? 1 : 0, f.notify ? 1 : 0, c.get('user').id); return back(c, '/me'); });
+member.post('/me/privacy', async (c) => {
+  const f = await c.req.parseBody(), d = c.get('deps'), u = c.get('user'), ok = d.config.talkUse && f.talk_ok ? d.config.talkUse : null;
+  await d.db.batch([
+    d.db.prepare('UPDATE users SET hidden=?1, notify=?2, talk_ok=?3 WHERE id=?4').bind(f.hidden ? 1 : 0, f.notify ? 1 : 0, ok, u.id),
+    ...(ok ? [] : [S.dropKept(d, u.id)]), // 取り消したら、残していた会話をその場で消す
+  ]);
+  return back(c, '/me');
+});
 member.post('/me/contacts', async (c) => {
   const d = c.get('deps'), u = c.get('user'), e = normalizeEmail((await c.req.parseBody()).email);
   if (!e) return PrivacyPage(c, 'メールアドレスの形が正しくありません。');
   const n = (await S.one<{ n: number }>(d, 'SELECT COUNT(*) AS n FROM hidden_contacts WHERE user_id=?', u.id))!.n;
   if (n >= LIMITS.hiddenContacts || !(await S.rateLimit(d, 'contact:' + u.id, 10, 86400000))) return PrivacyPage(c, `登録できるのは${LIMITS.hiddenContacts}件まで、1日10回までです。`);
-  await S.run(d, 'INSERT OR IGNORE INTO hidden_contacts (id,user_id,email_hash,hint) VALUES (?,?,?,?)', randomId(), u.id, await d.keys.hash('email', e), maskEmail(e));
+  await addContact(d, u.id, e);
   return back(c, '/me/privacy');
 });
 member.post('/me/contacts/:id/delete', async (c) => { await S.run(c.get('deps'), 'DELETE FROM hidden_contacts WHERE id=? AND user_id=?', c.req.param('id'), c.get('user').id); return back(c, '/me/privacy'); });
 
 member.get('/me/blocks', async (c) => {
-  const rows = await S.all<{ id: string; nickname: string }>(c.get('deps'), 'SELECT u.id, p.nickname FROM blocks b JOIN users u ON u.id=b.to_id JOIN profiles p ON p.user_id=u.id WHERE b.from_id=?', c.get('user').id);
-  return Bare(c, 'ブロックした方', rows.length ? <ul class="plain">{rows.map((r) => <li><span>{r.nickname}</span><a class="sub" href={`/u/${r.id}/report`}>通報する</a><form method="post" action={`/me/blocks/${r.id}/delete`}><button class="btn line small">取り消す</button></form></li>)}</ul> : <Empty title="ブロックした方はいません" />, { back: '/me' });
+  const rows = await S.all<{ id: string; label: string; to_id: string | null }>(c.get('deps'), 'SELECT b.id, b.label, p.user_id AS to_id FROM blocks b LEFT JOIN profiles p ON p.user_id=b.to_id WHERE b.from_id=? ORDER BY b.at DESC', c.get('user').id);
+  return Bare(c, 'ブロックした方', rows.length ? <ul class="plain">{rows.map((r) => <li><span>{r.label}</span>{r.to_id ? <a class="sub" href={`/u/${r.to_id}/report`}>通報する</a> : null}<form method="post" action={`/me/blocks/${r.id}/delete`}><button class="btn line small">取り消す</button></form></li>)}</ul> : <Empty title="ブロックした方はいません" />, { back: '/me' });
 });
-member.post('/me/blocks/:id/delete', async (c) => { await S.run(c.get('deps'), 'DELETE FROM blocks WHERE from_id=? AND to_id=?', c.get('user').id, c.req.param('id')); return back(c, '/me/blocks'); });
+member.post('/me/blocks/:id/delete', async (c) => { await S.run(c.get('deps'), 'DELETE FROM blocks WHERE from_id=? AND id=?', c.get('user').id, c.req.param('id')); return back(c, '/me/blocks'); });
 
 // ---- お支払い ----
 member.use('/me/pay', async (c, next) => (c.get('user').gender === 'm' ? next() : back(c, '/me')));
@@ -465,8 +498,9 @@ member.post('/me/pay/cancel', async (c) => { await S.run(c.get('deps'), "UPDATE 
 // ---- 退会 ----
 member.get('/me/leave', (c) => {
   const d = c.get('deps'), u = c.get('user'), paid = u.gender === 'm' && (u.paid_until ?? 0) > d.now();
-  return Bare(c, '退会', <><h2>退会すると、すぐに消えるもの</h2><ul class="notes"><li>プロフィールと写真</li><li>いいね、マッチ、メッセージ(相手の画面からも消えます)</li><li>メールアドレス</li></ul>
-    <p>障害に備えた控えも、7日で消えます。通報を受けている場合は、その記録だけが解決から90日残ります。{u.gender === 'm' ? '支払いの記録は、会員番号と金額と日付だけを残します。' : ''}元に戻すことはできません。</p>
+  return Bare(c, '退会', <><h2>退会すると、すぐに消えるもの</h2><ul class="notes"><li>プロフィールと写真</li><li>いいねとマッチ</li><li>メールアドレス</li></ul>
+    <h2>{LIMITS.endedTalkDays}日後に消えるもの</h2><p>メッセージは、お互いの画面からすぐに消えます。相手が通報できるように、会員番号、ニックネーム、アドレスの照合用の値と一緒に{LIMITS.endedTalkDays}日だけ残し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話を残すことに同意しているため、相手も同意している会話は${LIMITS.keptTalkDays}日まで残ります。残したくないときは、先に「公開範囲とお知らせ」で同意を外してください。` : null}</p>
+    <p>障害に備えた控えも、消してから7日でなくなります。通報を受けている場合は、その記録だけが解決から90日残ります。{u.gender === 'm' ? '支払いの記録は、会員番号と金額と日付だけを残します。' : ''}元に戻すことはできません。</p>
     {paid ? <p class="flash bad">{dayLabel(u.paid_until!)}まで利用できます。いま退会しても、残りの日数分は返金しません。</p> : null}
     <form method="post" action="/me/leave" class="form"><label class="agree"><input type="checkbox" name="sure" value="1" required /><span>元に戻せないことを確認しました</span></label><button class="btn danger wide">退会する</button></form></>, { back: '/home' });
 });
@@ -474,7 +508,7 @@ member.post('/me/leave', async (c) => {
   const d = c.get('deps');
   if (!(await c.req.parseBody()).sure) return back(c, '/me/leave');
   if (c.get('user').status === 'suspended') await S.ban(d, c.get('user').email_hash); // 停止を、退会と登録し直しで逃れさせない
-  await S.deleteUser(d, c.get('user').id);
+  await S.leaveUser(d, c.get('user').id);
   d.session.clear(c); d.session.remember?.(c, null);
-  return c.html(<Page config={cfg(c)}><Head title="退会しました" /><main class="pad"><Empty title="退会の手続きが終わりました"><p>プロフィール、写真、メッセージ、メールアドレスを消しました。ご利用ありがとうございました。</p></Empty></main></Page>);
+  return c.html(<Page config={cfg(c)}><Head title="退会しました" /><main class="pad"><Empty title="退会の手続きが終わりました"><p>プロフィール、写真、メールアドレスを消しました。ご利用ありがとうございました。</p></Empty></main></Page>);
 });
