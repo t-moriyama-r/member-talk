@@ -44,6 +44,10 @@ export interface Deps {
   open?: boolean;
   /** 使用量の段階。1 なら新しい登録と写真を止める */
   level: 0 | 1 | 2;
+  /** 画像の置き場所の段階。1 なら新しい写真、2 なら書類の受け付けも止める */
+  fileLevel?: 0 | 1 | 2;
+  /** 会員ごとの1日の上限。手元と試作版では省く */
+  quota?: { over(userId: string): Promise<boolean>; done(userId: string): Promise<void> };
 }
 
 export interface User {

@@ -67,13 +67,14 @@ CREATE TABLE IF NOT EXISTS photo_grants (
 );
 
 CREATE TABLE IF NOT EXISTS login_codes (
-  email_hash TEXT PRIMARY KEY,
+  ticket_hash TEXT PRIMARY KEY,        -- コードを頼んだ画面の印。画面ごとに別のコードを持つ
+  email_hash TEXT NOT NULL,
   code_hash TEXT NOT NULL,
   expires_at INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0,
-  sent_at INTEGER NOT NULL,
-  ticket_hash TEXT NOT NULL            -- コードを頼んだ画面の印
+  sent_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS login_codes_email ON login_codes (email_hash);
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -178,4 +179,14 @@ INSERT OR IGNORE INTO settings (k, v) VALUES
   ('signups_open','1'), ('messaging_open','1'), ('women_gate','50'), ('show_counts','0'), ('counts','');
 
 -- 1日の読み書きの行数。費用がふくらむ前に、アプリの側で止めるために数える
-CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, read INTEGER NOT NULL DEFAULT 0, written INTEGER NOT NULL DEFAULT 0, alerted INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS usage (
+  day TEXT PRIMARY KEY, read INTEGER NOT NULL DEFAULT 0, written INTEGER NOT NULL DEFAULT 0,
+  f_read INTEGER NOT NULL DEFAULT 0, f_put INTEGER NOT NULL DEFAULT 0, f_del INTEGER NOT NULL DEFAULT 0, -- 画像の置き場所を使った回数
+  alerted INTEGER NOT NULL DEFAULT 0
+);
+-- 会員ごとの1日の使用量。たくさん使った人の分だけ書く
+CREATE TABLE IF NOT EXISTS member_usage (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL, read INTEGER NOT NULL, written INTEGER NOT NULL, PRIMARY KEY (user_id, day));
+-- 1日に送ったメールの数。用途ごとに数える
+CREATE TABLE IF NOT EXISTS mail_days (day TEXT PRIMARY KEY, member INTEGER NOT NULL DEFAULT 0, fresh INTEGER NOT NULL DEFAULT 0, news INTEGER NOT NULL DEFAULT 0, other INTEGER NOT NULL DEFAULT 0, owner INTEGER NOT NULL DEFAULT 0);
+-- 枠が足りないか、送るのに失敗したお知らせ。次の定期処理で送り直し、3日で消す
+CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subject TEXT NOT NULL, body_enc TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);

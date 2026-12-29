@@ -1,6 +1,6 @@
 {
   // 公開用。アカウントを作ったあとに database_id と id を入れる。秘密の値はここに書かず wrangler secret put で入れる。
-  "name": "matching-app",
+  "name": "member-talk",
   "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,

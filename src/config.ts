@@ -36,7 +36,13 @@ export const LIMITS = {
   evidenceDays: 90,
   openReportDays: 180,
   endedTalkDays: 7,
-  codesPerDay: 80,
+  // メールは1日100通までの無料枠を、用途ごとに分けて使う(仮)。会員のログインの分は、ほかの用途に使わせない
+  mailsPerDay: 95,
+  mailsForMembers: 50,   // 会員の確認コードのためにとっておく数
+  newCodesPerDay: 30,    // 新しく登録する人への確認コード
+  newsPerDay: 15,        // 新着のお知らせ
+  // 会員1人が1日に使えるデータベースの行数(仮)。全体の枠を1人で使い切れないようにする
+  memberRowsPerDay: { read: 150_000, written: 3_000 },
   banDays: 365,
   sessionDays: 14,
   codeMinutes: 10,
