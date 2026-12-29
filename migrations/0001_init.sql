@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS users (
   likes_seen_at INTEGER NOT NULL DEFAULT 0,
   terms_at INTEGER,
   privacy_at INTEGER,                  -- 公開範囲を決めた時刻。決めるまで、ほかの会員に見えない
-  talk_ok_at INTEGER,                  -- 会話を残して使うことに、別に同意した時刻。取り消すと NULL
+  talk_ok TEXT,                        -- 会話を残して使うことに、別に同意したときの「使う目的」。目的が変わったら、同意していないものとして扱う。取り消すと NULL
   left_at INTEGER,
   left_hash TEXT,                      -- 退会した人の照合用の値。通報に備えて7日だけ残す
   created_at INTEGER NOT NULL
@@ -117,7 +117,7 @@ CREATE INDEX IF NOT EXISTS matches_b ON matches (b_id);
 CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
-  sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sender_id TEXT NOT NULL,             -- 会話と一緒に消えるので、外部キーは付けない(会員を消すたびに、この表を端から読むことになる)
   body_enc TEXT NOT NULL,              -- 本文は暗号化。管理画面に読む機能はない
   created_at INTEGER NOT NULL
 );
@@ -147,6 +147,7 @@ CREATE TABLE IF NOT EXISTS reports (
   reporter_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   target_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   target_no TEXT NOT NULL,
+  match_id TEXT,                       -- 会話を添えたときの会話。残して使う会話からは外す
   target_hash TEXT,                    -- 退会しても再登録を止められるように。解決から90日で行ごと消す
   category TEXT NOT NULL,
   detail_enc TEXT,
@@ -199,3 +200,19 @@ CREATE TABLE IF NOT EXISTS member_usage (user_id TEXT NOT NULL REFERENCES users(
 CREATE TABLE IF NOT EXISTS mail_days (day TEXT PRIMARY KEY, member INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, fresh INTEGER NOT NULL DEFAULT 0, news INTEGER NOT NULL DEFAULT 0, other INTEGER NOT NULL DEFAULT 0, owner INTEGER NOT NULL DEFAULT 0);
 -- 枠が足りないか、送るのに失敗したお知らせ。次の定期処理で送り直し、3日で消す
 CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subject TEXT NOT NULL, body_enc TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, at INTEGER NOT NULL);
+
+-- 会員や終わった会話を消すとき、表を端から読まないための索引
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
+CREATE INDEX IF NOT EXISTS sessions_end ON sessions (expires_at);
+CREATE INDEX IF NOT EXISTS rate_end ON rate_limits (expires_at);
+CREATE INDEX IF NOT EXISTS age_user ON age_checks (user_id);
+CREATE INDEX IF NOT EXISTS grants_viewer ON photo_grants (viewer_id);
+CREATE INDEX IF NOT EXISTS passes_to ON passes (to_id);
+CREATE INDEX IF NOT EXISTS blocks_to_id ON blocks (to_id);
+CREATE INDEX IF NOT EXISTS reports_from ON reports (reporter_id);
+CREATE INDEX IF NOT EXISTS reports_target ON reports (target_id);
+CREATE INDEX IF NOT EXISTS payments_user ON payments (user_id);
+CREATE INDEX IF NOT EXISTS outbox_user ON outbox (user_id);
+CREATE INDEX IF NOT EXISTS matches_ended ON matches (ended_at) WHERE ended_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS users_left ON users (left_at) WHERE left_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS users_paid ON users (paid_until) WHERE paid_until IS NOT NULL;

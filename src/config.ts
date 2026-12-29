@@ -44,6 +44,7 @@ export const LIMITS = {
   mailsPerDay: 95,
   mailsForMembers: 50,   // 会員の確認コードのためにとっておく数
   againPerDay: 20,       // そのうち、初めて見る端末から、その日の2通目以降を頼まれた分
+  netsPerDay: 3,         // 会員の枠を使える、1人あたりの回線の数
   newCodesPerDay: 30,    // 新しく登録する人への確認コード
   newCodesKept: 10,      // お知らせが多い日でも、新しく登録する人のために残す数
   newsPerDay: 15,        // 新着のお知らせ

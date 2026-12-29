@@ -71,7 +71,6 @@ admin.post('/age/:id', async (c) => {
   if (f.do === 'ok' && !isAdult(birth, today)) return back(c, '/admin/age?e=2');
   if (f.do === 'ok' && a.gender === 'f' && !f.female) return back(c, '/admin/age?e=3');
   if (!minor && f.do !== 'ok' && f.do !== 'no') return back(c, '/admin/age');
-  if (a.file_key) await d.files.delete([a.file_key]); // 判断より先に画像を消す
   if (minor) {
     await S.ban(d, a.email_hash);
     await S.eraseUser(d, a.user_id);
@@ -79,11 +78,14 @@ admin.post('/age/:id', async (c) => {
     return back(c, '/admin/age');
   }
   const ok = f.do === 'ok', reason = ok ? null : (pick(AGE_REJECT, f.reason) ?? AGE_REJECT[0]);
+  // 判断と一緒に、画像を消す控えを書く。置き場所の不調で消せなくても、定期処理がもう一度消す
   await d.db.batch([
+    ...(a.file_key ? [S.dropLater(d, a.file_key)] : []),
     d.db.prepare('UPDATE age_checks SET status=?, reason=?, file_key=NULL, decided_at=? WHERE id=?').bind(ok ? 'approved' : 'rejected', reason, now, id),
     ok ? d.db.prepare("UPDATE users SET age_status='approved', age_checked_day=?, queued_at=CASE WHEN gender='m' THEN COALESCE(queued_at,?) END WHERE id=?").bind(today, now, a.user_id)
       : d.db.prepare("UPDATE users SET age_status='rejected' WHERE id=?").bind(a.user_id),
   ]);
+  await S.dropFiles(d, [a.file_key]);
   await S.audit(d, c.get('admin'), ok ? '年齢確認を承認した' : `年齢確認を却下した: ${reason}`, a.member_no);
   const u = await S.userById(d, a.user_id);
   if (u) await S.notifyMail(d, u, ok ? '確認が終わりました' : 'お手続きのお願い');
@@ -102,7 +104,7 @@ admin.get('/photos/:id', async (c) => {
 admin.post('/photos/:id', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), ok = f.do === 'ok', id = c.req.param('id');
   const p = await S.one<{ clear_key: string }>(d, "UPDATE photos SET status=? WHERE user_id=? AND clear_key=? AND status='pending' RETURNING clear_key", ok ? 'approved' : 'rejected', id, String(f.seen ?? '')); // 見た写真だけを通す
-  if (p) { if (!ok) await d.files.delete([p.clear_key]); await S.audit(d, c.get('admin'), ok ? '写真を承認した' : '写真を却下した', (await S.userById(d, id))?.member_no); }
+  if (p) { if (!ok) await S.dropFiles(d, [p.clear_key]); await S.audit(d, c.get('admin'), ok ? '写真を承認した' : '写真を却下した', (await S.userById(d, id))?.member_no); }
   return back(c, '/admin/photos');
 });
 
@@ -165,15 +167,17 @@ const ACTION: Record<string, string> = { none: '問題なし', warn: '警告', s
 admin.post('/reports/:id', async (c) => {
   const d = c.get('deps'), act = String((await c.req.parseBody()).do), label = ACTION[act], now = d.now();
   if (!label) return back(c, '/admin/reports');
-  const r = await S.one<Report>(d, "UPDATE reports SET status='closed', action=?, closed_at=? WHERE id=? AND status='open' RETURNING *", label, now, c.req.param('id'));
+  const r = await S.one<Report>(d, "SELECT * FROM reports WHERE id=? AND status='open'", c.req.param('id'));
   if (!r) return back(c, '/admin/reports');
   // 退会して登録し直していても、同じアドレスのいまの登録に効かせる
   const t = r.target_hash ? await S.one<User>(d, 'SELECT * FROM users WHERE email_hash=?', r.target_hash) : null;
-  if (act === 'warn' && t) await S.notifyMail(d, t, '大切なお知らせ', '利用規約に反するおそれのある行為について、ほかの方からお知らせがありました。規約をもう一度ご確認ください。続く場合は、ご利用を停止します。');
   if (act === 'suspend' && t) await S.run(d, "UPDATE users SET status='suspended' WHERE id=?", t.id);
   // 停止や強制退会の前に退会していたら、登録し直しを止める
   if ((act === 'ban' || (act === 'suspend' && !t)) && r.target_hash) await S.ban(d, r.target_hash);
   if (act === 'ban' && t) await S.leaveUser(d, t.id);
+  // 処置が済んでから閉じる。途中で失敗したら通報は開いたまま残り、もう一度押せる(停止と強制退会は、2回動いても同じ結果になる)
+  if (!(await S.run(d, "UPDATE reports SET status='closed', action=?, closed_at=? WHERE id=? AND status='open'", label, now, r.id))) return back(c, '/admin/reports');
+  if (act === 'warn' && t) await S.notifyMail(d, t, '大切なお知らせ', '利用規約に反するおそれのある行為について、ほかの方からお知らせがありました。規約をもう一度ご確認ください。続く場合は、ご利用を停止します。');
   await S.audit(d, c.get('admin'), `通報を処理した: ${label}`, r.target_no);
   return back(c, '/admin/reports');
 });

@@ -1,6 +1,6 @@
 import { DAY, LIMITS } from './config.ts';
 import type { Deps, User } from './deps.ts';
-import { all, counts, notifyMail, run, setSetting, trySend } from './store.ts';
+import { all, counts, dropFiles, dropLater, notifyMail, run, setSetting, trySend } from './store.ts';
 import { jstDay } from './util.ts';
 
 /** 10分ごとに動かす。1回の仕事は小さくし、残りは次の回に回す。何度動いても結果は同じ。 */
@@ -11,24 +11,26 @@ export async function housekeeping(d: Deps): Promise<void> {
   const stale = await all<{ id: string; user_id: string; file_key: string | null; email_enc: string }>(d,
     `SELECT a.id, a.user_id, a.file_key, u.email_enc FROM age_checks a JOIN users u ON u.id=a.user_id WHERE a.status='pending' AND a.submitted_at<? ORDER BY a.submitted_at LIMIT 5`, now - LIMITS.ageImageHours * 3600000);
   for (const a of stale) {
-    if (a.file_key) await d.files.delete([a.file_key]);
     await d.db.batch([
+      ...(a.file_key ? [dropLater(d, a.file_key)] : []),
       d.db.prepare("UPDATE age_checks SET status='expired', file_key=NULL, decided_at=? WHERE id=?").bind(now, a.id),
       d.db.prepare("UPDATE users SET age_status='none' WHERE id=? AND age_status='pending'").bind(a.user_id),
     ]);
+    await dropFiles(d, [a.file_key]);
     await notifyMail(d, { id: a.user_id, email_enc: a.email_enc }, 'お手続きのお願い');
   }
   // 途中で失敗して、どの表からも使われていない画像を消す
   const drafts = await all<{ k: string }>(d, 'SELECT k FROM file_drafts WHERE at<? LIMIT 20', now - 3600000);
   if (drafts.length) {
     const used = new Set((await all<{ k: string }>(d, `SELECT clear_key AS k FROM photos WHERE clear_key IN (SELECT k FROM file_drafts) UNION SELECT file_key FROM age_checks WHERE file_key IN (SELECT k FROM file_drafts)`)).map((r) => r.k));
-    await d.files.delete(drafts.map((r) => r.k).filter((k) => !used.has(k)));
-    for (const r of drafts) await run(d, 'DELETE FROM file_drafts WHERE k=?', r.k);
+    for (const k of used) await run(d, 'DELETE FROM file_drafts WHERE k=?', k);
+    await dropFiles(d, drafts.map((r) => r.k).filter((k) => !used.has(k))); // 消せなければ控えが残り、次の回にまた消す
   }
 
   // トップページの会員数は、開かれるたびに数えずここで数えておく
-  const c = await counts(d);
-  await setSetting(d, 'counts', JSON.stringify({ women: c.women, men: c.men, at: now }));
+  // 会員の表を端から読む仕事は、1時間に1回だけにする
+  const hourly = new Date(now).getUTCMinutes() < 10;
+  if (hourly) { const c = await counts(d); await setSetting(d, 'counts', JSON.stringify({ women: c.women, men: c.men, at: now })); }
 
   await d.db.batch([
     d.db.prepare("UPDATE payments SET status='expired' WHERE status='waiting' AND expires_at<=?").bind(now),
@@ -37,13 +39,16 @@ export async function housekeeping(d: Deps): Promise<void> {
     d.db.prepare('DELETE FROM rate_limits WHERE expires_at<=?').bind(now),
     d.db.prepare('DELETE FROM banned WHERE until<=?').bind(now),
     d.db.prepare("DELETE FROM reports WHERE (status='closed' AND closed_at<?1) OR created_at<?2").bind(now - LIMITS.evidenceDays * DAY, now - LIMITS.openReportDays * DAY),
-    // 終わった会話。7日を超えて残すのは、使う目的を示して、二人とも別に同意した分だけ。取り消した人の分は次の回で消える
-    d.db.prepare(`DELETE FROM matches WHERE ended_at<?1 AND NOT (?2=1 AND ended_at>=?3
-        AND (SELECT talk_ok_at FROM users WHERE id=a_id) IS NOT NULL AND (SELECT talk_ok_at FROM users WHERE id=b_id) IS NOT NULL)`).bind(now - LIMITS.endedTalkDays * DAY, d.config.talkUse ? 1 : 0, now - LIMITS.keptTalkDays * DAY),
+    // 終わった会話。7日を超えて残すのは、使う目的を示して、二人とも別に同意した分だけ。通報された会話は残さない
+    d.db.prepare(`DELETE FROM matches WHERE ended_at<?1 AND NOT (?2<>'' AND ended_at>=?3
+        AND (SELECT talk_ok FROM users WHERE id=a_id) IS ?2 AND (SELECT talk_ok FROM users WHERE id=b_id) IS ?2 AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.match_id=matches.id))`).bind(now - LIMITS.endedTalkDays * DAY, d.config.talkUse, now - LIMITS.keptTalkDays * DAY),
     // 退会した人の番号など。7日で消し、残す会話があれば、だれの会話か分からない行だけを残す
     d.db.prepare("DELETE FROM users WHERE status='left' AND left_at<?1 AND NOT EXISTS (SELECT 1 FROM matches WHERE a_id=users.id OR b_id=users.id)").bind(now - LIMITS.endedTalkDays * DAY),
     d.db.prepare("DELETE FROM profiles WHERE user_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
     d.db.prepare("UPDATE users SET left_hash=NULL, member_no='left:'||id WHERE status='left' AND left_at<?1 AND left_hash IS NOT NULL").bind(now - LIMITS.endedTalkDays * DAY),
+    // 残した会話から、ブロックの一覧や通報をたどって、だれかが分からないようにする
+    d.db.prepare("UPDATE blocks SET to_id=NULL WHERE to_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
+    d.db.prepare("UPDATE reports SET target_id=NULL WHERE target_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
     d.db.prepare('DELETE FROM outbox WHERE at<?').bind(now - 3 * DAY),
     d.db.prepare('DELETE FROM usage WHERE day<?').bind(jstDay(now - 60 * DAY)),
     d.db.prepare('DELETE FROM mail_days WHERE day<?').bind(jstDay(now - 60 * DAY)),
@@ -74,8 +79,7 @@ export async function housekeeping(d: Deps): Promise<void> {
 
   // 新着のお知らせは1人1日1通まで。朝9時から夜9時の間だけ送る
   const hour = Number(new Date(now + 9 * 3600000).getUTCHours());
-  if (hour < 9 || hour >= 21) return;
-  if (budget <= 0) return;
+  if (!hourly || hour < 9 || hour >= 21 || budget <= 0) return;
   const people = await all<User>(d, `SELECT u.* FROM users u WHERE u.notify=1 AND u.status='active' AND u.age_status='approved'
     AND (u.gender='f' OR u.admitted_at IS NOT NULL) AND COALESCE(u.notified_day,'')<?1 AND COALESCE(u.seen_day,'')<?1
     AND (EXISTS (SELECT 1 FROM likes l JOIN users x ON x.id=l.from_id WHERE l.to_id=u.id AND l.created_at>u.likes_seen_at AND x.status='active'
@@ -84,7 +88,7 @@ export async function housekeeping(d: Deps): Promise<void> {
           AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_hash=x.email_hash) OR (b.from_id=x.id AND b.to_hash=u.email_hash)))
       OR EXISTS (SELECT 1 FROM matches m JOIN users x ON x.id=m.last_sender
           WHERE m.ended_at IS NULL AND (m.a_id=u.id OR m.b_id=u.id) AND m.last_sender<>u.id
-          AND NOT EXISTS (SELECT 1 FROM hidden_contacts h WHERE h.user_id=x.id AND h.email_hash=u.email_hash) AND x.status='active'
+          AND x.status='active'
           AND m.last_at>CASE WHEN m.a_id=u.id THEN m.a_read_at ELSE m.b_read_at END
           AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_hash=x.email_hash) OR (b.from_id=x.id AND b.to_hash=u.email_hash))))
     LIMIT ?2`, today, budget);

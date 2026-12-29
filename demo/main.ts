@@ -100,5 +100,5 @@ function inbox() {
 document.querySelectorAll<HTMLButtonElement>('[data-actor]').forEach((b) => (b.onclick = () => { actor = b.dataset.actor as Actor; view('play'); void show(url[actor]); }));
 document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((b) => (b.onclick = () => view(b.dataset.view!)));
 $('#reset').onclick = async () => { await boot(); view('play'); await show(url[actor]); };
-$('#week').onclick = async () => { for (let i = 0; i < 7; i++) { offset += DAY; await housekeeping(deps); } for (const k in info.tokens) await deps.db.prepare('UPDATE sessions SET expires_at=?').bind(now() + 14 * DAY).run(); view('play'); await show(url[actor]); };
+$('#week').onclick = async () => { for (let i = 0; i < 7; i++) { offset += DAY; await housekeeping({ ...deps, now: () => Math.floor(deps.now() / 3600000) * 3600000 }); } for (const k in info.tokens) await deps.db.prepare('UPDATE sessions SET expires_at=?').bind(now() + 14 * DAY).run(); view('play'); await show(url[actor]); };
 boot().then(() => { $('#loading').hidden = true; view('play'); return show('/search'); }).catch((e) => { console.error(e); $('#loading').textContent = '試作版を始められませんでした。ページを読み込み直してください。'; });

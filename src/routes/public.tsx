@@ -92,9 +92,9 @@ pub.post('/login', async (c) => {
   const ip = await d.keys.hash('ip', netOf(addr)), h = await d.keys.hash('email', email);
   // 前にログインした端末は、別に数える。ほかの人が頼み続けても、本人は入れる
   const mine = d.session.known?.(c) === (await d.keys.hash('device', h));
-  const ok = (await rateLimit(d, 'ip:' + ip, 20, 3600000)) && (await rateLimit(d, `mail1:${ip}:${h}`, 1, 30000)) && (await rateLimit(d, `mail:${ip}:${h}`, 5, 3600000)) && (await rateLimit(d, (mine ? 'mine:' : 'mail:') + h, 12, 86400000));
+  const ok = (await rateLimit(d, 'ip:' + ip, 20, 3600000)) && (await rateLimit(d, `mail1:${ip}:${h}`, 1, 30000)) && (await rateLimit(d, `mail:${ip}:${h}`, 5, 3600000)) && (await rateLimit(d, mine ? 'mine:' + h : `day:${ip}:${h}`, mine ? 12 : 6, 86400000)) && (mine || (await rateLimit(d, 'mail:' + h, 40, 86400000)));
   if (!ok) return LoginPage(c, { email, bad: '送信の回数が多すぎます。少し時間をおいてください。' }, 429);
-  const { ticket, send } = await issueCode(d, email, mine);
+  const { ticket, send } = await issueCode(d, email, mine, ip);
   if (d.later) d.later(send()); else await send();
   return LoginPage(c, { email, code: true, ticket });
 });
@@ -132,12 +132,14 @@ pub.get('/terms', (c) => { const cf = c.get('deps').config; return Doc(c, '利�
 
 pub.get('/privacy', (c) => Doc(c, 'プライバシーポリシー', <>
   <h2>お預かりする情報</h2><table><thead><tr><th>情報</th><th>使いみち</th><th>消す時期</th></tr></thead><tbody>
-    <tr><td>メールアドレス</td><td>ログイン、お知らせ</td><td>退会したとき</td></tr>
-    <tr><td>生まれた年、性別、プロフィール、写真</td><td>会員どうしの表示</td><td>退会したとき</td></tr>
+    <tr><td>メールアドレス</td><td>ログイン、お知らせ</td><td>退会したとき。照合用の値は7日後</td></tr>
+    <tr><td>生まれた年、性別、プロフィール、写真</td><td>会員どうしの表示</td><td>退会したとき。ニックネームは7日後</td></tr>
     <tr><td>年齢確認の書類の画像</td><td>18歳以上かどうかの確認</td><td>審査の直後。最長72時間</td></tr>
-    <tr><td>いいね、メッセージ</td><td>会員どうしのやり取り</td><td>会話を終えてから7日後。退会したときはすぐ</td></tr>
+    <tr><td>いいね、メッセージ</td><td>会員どうしのやり取り</td><td>会話を終えるか退会すると、画面からはすぐに消えます。通報に備えて残し、7日後に消します</td></tr>
     <tr><td>「知人に見せない」に入れたアドレスの照合用の値</td><td>その方に表示しないため</td><td>入れた方が外したとき、退会したとき</td></tr>
     <tr><td>通報の内容と、添えられた会話</td><td>安全の確認</td><td>解決から90日。長くても受付から180日</td></tr>
+    <tr><td>ブロックした方のメールアドレスの照合用の値と、ニックネーム</td><td>登録し直した方にも、ブロックを続けるため</td><td>ブロックした方が取り消すか、退会したとき</td></tr>
+    <tr><td>運営の操作の記録(会員番号、操作の内容、時刻)</td><td>運営の不正や間違いの確認</td><td>1年</td></tr>
     <tr><td>支払いの記録(会員番号、金額、日付)</td><td>帳簿</td><td>法律で決められた保存期間のあと</td></tr>
     <tr><td>強制退会になった方と、利用停止中に退会した方のメールアドレスの照合用の値</td><td>再登録の防止</td><td>1年</td></tr></tbody></table>
   <h2>受け取らない情報</h2><p>氏名、住所、電話番号、勤務先、配偶者の情報、カード番号、位置情報は受け取りません。写真に残る撮影場所の情報は、送る前に消えます。</p>
