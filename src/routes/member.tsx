@@ -524,8 +524,7 @@ member.post('/me/leave', async (c) => {
   const d = c.get('deps');
   if (!(await c.req.parseBody()).sure) return back(c, '/me/leave');
   const u = c.get('user'), link = (id: string) => new URL(`/refund/${id}`, c.req.url).href;
-  if (u.status === 'suspended') await S.ban(d, u.email_hash); // 停止を、退会と登録し直しで逃れさせない
-  const { asks, mailed } = await leave(d, u.id, link);
+  const { asks, mailed } = await leave(d, u, link);
   d.session.clear(c); d.session.remember?.(c, null);
-  return c.html(<Page config={cfg(c)}><Head title="退会しました" /><main class="pad"><Empty title="退会の手続きが終わりました"><p>プロフィール、写真、メールアドレスを消しました。ご利用ありがとうございました。</p>{asks.length ? <><p>返金があります。退会したので、この画面を閉じる前に返金先を送ってください。{mailed ? '同じ番地をメールでも送りました。' : 'メールは送れませんでした。あとで送るときは、次の番地を控えてください。'}</p>{asks.map((x) => <p><a class="btn" href={`/refund/${x.id}`}>{yen(x.amount)}の返金先を送る</a>{mailed ? null : <small class="no">{link(x.id)}</small>}</p>)}</> : null}</Empty></main></Page>);
+  return c.html(<Page config={cfg(c)}><Head title="退会しました" /><main class="pad"><Empty title="退会の手続きが終わりました"><p>プロフィール、写真、メールアドレスを消しました。ご利用ありがとうございました。</p>{asks.length ? <><p>返金があります。退会したので、この画面を閉じる前に返金先を送ってください。{mailed ? '同じ番地をメールでも送りました。' : 'メールが届かないことがあるので、あとで送るときは次の番地を控えてください。'}</p>{asks.map((x) => <p><a class="btn" href={`/refund/${x.id}`}>{yen(x.amount)}の返金先を送る</a>{mailed ? null : <small class="no">{link(x.id)}</small>}</p>)}</> : null}</Empty></main></Page>);
 });
