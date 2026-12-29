@@ -71,7 +71,7 @@ test('TC-108 会員かどうかが、待ち時間と応答の番号から分か�
   const a = await at(f.email, 1); assert.equal(done, 0, '送り終わるのを待たずに応答する'); const b = await at('none@x.test', 2); await Promise.all(late); assert.equal(done, 1);
   const same = async (r: Response, e: string) => (await r.text()).replace(/name="ticket" value="[^"]+"/, '').replaceAll(e, 'X'); assert.equal(a.status, 200); assert.equal(b.status, 200); assert.equal(await same(a, f.email), await same(b, 'none@x.test'));
 });
-test('TC-109 メールの枠: どの順に使っても合計は1日95通まで。お知らせが多い日も、新しい登録の分が残る', async () => {
+test('TC-109 メールの枠: どの順に使っても合計は1日90通まで。お知らせが多い日も、新しい登録の分が残る', async () => {
   for (const order of [['member', 'other', 'news', 'fresh', 'again'], ['other', 'news', 'fresh', 'member'], ['again', 'fresh', 'member', 'other']] as const) {
     const k = await kit(), n: Record<string, number> = {}; for (const o of order) for (let i = 0; i < 120; i++) if (await takeMail(k.deps(), o)) n[o] = (n[o] ?? 0) + 1;
     assert.equal(Object.values(n).reduce((a, b) => a + b, 0), LIMITS.mailsPerDay, order.join()); if (order[0] === 'other') assert.equal(n.fresh, LIMITS.newCodesKept);
@@ -81,8 +81,8 @@ test('TC-110 ほかの人が頼み続けても、前にログインした端末�
   const k = await kit(), people: Awaited<ReturnType<typeof k.person>>[] = []; for (let i = 0; i < 7; i++) people.push(await k.person('f')); k.tick(k.DAY); k.mails.length = 0; let mark: string | undefined; k.over.session = { ...k.deps().session, known: () => mark };
   let ip = 0; const at = (email: string) => { const b = new FormData(); b.set('email', email); return k.app.request('https://app.test/login', { method: 'POST', body: b, headers: { 'cf-connecting-ip': `198.51.100.${++ip}` } }); };
   for (let i = 0; i < 60; i++) { await takeMail(k.deps(), 'fresh'); await takeMail(k.deps(), 'other'); } for (const p of people.slice(0, 6)) for (let i = 0; i < 42; i++) await at(p.email);
-  assert.equal((await at(people[0]!.email)).status, 429); mark = await k.keys.hash('device', await k.keys.hash('email', people[0]!.email)); assert.equal((await at(people[0]!.email)).status, 200); assert.equal(k.mails.at(-1)!.to, people[0]!.email);
-  assert.equal((await at(people[1]!.email)).status, 429, 'ほかの人の印では通らない'); mark = undefined; await at(people[6]!.email); assert.equal(k.mails.at(-1)!.to, people[6]!.email);
+  const got = () => k.mails.filter((x) => x.to === people[0]!.email).length; assert.equal(got(), LIMITS.netsPerDay + LIMITS.againPerMember, '1人あての数に上限がある'); assert.equal((await at(people[0]!.email)).status, 200); assert.equal(got(), LIMITS.netsPerDay + LIMITS.againPerMember, '応答は同じで、送らない'); mark = await k.keys.hash('device', await k.keys.hash('email', people[0]!.email)); assert.equal((await at(people[0]!.email)).status, 200); assert.equal(k.mails.at(-1)!.to, people[0]!.email);
+  const n1 = k.mails.length; await at(people[1]!.email); assert.equal(k.mails.length, n1, 'ほかの人の印では送らない'); mark = undefined; await at(people[6]!.email); assert.equal(k.mails.at(-1)!.to, people[6]!.email);
   await at(people[6]!.email); assert.equal(k.mails.filter((x) => x.to === people[6]!.email).length, 2, '先にほかの人が頼んでいても、別の回線の本人にも届く');
 });
 test('TC-111 新着のお知らせ: 届かない人が1人いても、ほかの人には届く。手続きのお知らせは、送信会社が半日止まっても失われない', async () => {
