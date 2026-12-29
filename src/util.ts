@@ -33,3 +33,10 @@ export const normalizeEmail = (v: unknown): string | null => {
   return s.length <= 254 && /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/.test(s) ? s : null;
 };
 export const maskEmail = (e: string) => { const [a, b] = e.split('@') as [string, string]; return `${a[0]}***@${b[0]}***`; };
+
+/** IPv6は1つの契約で多数のアドレスを使えるので、前半(/64)でまとめて数える。 */
+export function netOf(ip: string): string {
+  if (!ip.includes(':')) return ip;
+  const [l = '', r = ''] = ip.split('::'), x = l.split(':').filter(Boolean), y = r.split(':').filter(Boolean);
+  return [...x, ...Array(Math.max(0, 8 - x.length - y.length)).fill('0'), ...y].slice(0, 4).join(':');
+}

@@ -28,13 +28,38 @@ export async function rateLimit(d: Deps, key: string, max: number, windowMs: num
 }
 
 // ---- ログイン ----
-/** 返す値は、コードを頼んだ画面の印。ほかの人がでたらめな番号を送っても、本人の回数が減らないようにする。 */
+// メールは1日の数に限りがある。会員がログインするための分をとっておき、残りをほかの用途で分ける
+export type MailKind = 'member' | 'fresh' | 'news' | 'other' | 'owner';
+const REST = LIMITS.mailsPerDay - LIMITS.mailsForMembers;
+const MAIL_ROOM: Record<MailKind, string> = {
+  member: `member+fresh+news+other<${LIMITS.mailsPerDay}`,
+  fresh: `fresh<${LIMITS.newCodesPerDay} AND fresh+news+other<${REST}`,
+  news: `news<${LIMITS.newsPerDay} AND fresh+news+other<${REST}`,
+  other: `fresh+news+other<${REST}`,
+  owner: 'owner<5', // 運営への知らせ。上の数とは別に5通まで
+};
+/** 1通分の枠を取る。取れなければ送らない。 */
+export async function takeMail(d: Deps, kind: MailKind): Promise<boolean> {
+  const day = new Date(d.now()).toISOString().slice(0, 10);
+  const [, r] = await d.db.batch([
+    d.db.prepare('INSERT OR IGNORE INTO mail_days (day) VALUES (?)').bind(day),
+    d.db.prepare(`UPDATE mail_days SET ${kind}=${kind}+1 WHERE day=? AND ${MAIL_ROOM[kind]}`).bind(day),
+  ]);
+  return !!r!.meta.changes;
+}
+
+/**
+ * 返す値は、コードを頼んだ画面の印。コードは画面ごとに別に持つので、ほかの人が同じアドレスで頼んでも、本人に届いたコードは使える。
+ * 枠が足りずに送れなかったときも、応答は変えない(会員かどうかを調べる手がかりにしない)。
+ */
 export async function issueCode(d: Deps, email: string): Promise<string> {
   const h = await d.keys.hash('email', email);
-  const code = randomDigits(6), ticket = randomId();
-  await run(d, `INSERT INTO login_codes (email_hash,code_hash,expires_at,attempts,sent_at,ticket_hash) VALUES (?1,?2,?3,0,?4,?5)
-    ON CONFLICT(email_hash) DO UPDATE SET code_hash=?2, expires_at=?3, attempts=0, sent_at=?4, ticket_hash=?5`,
-    h, await d.keys.hash('code', h + code), d.now() + LIMITS.codeMinutes * 60000, d.now(), await d.keys.hash('ticket', ticket));
+  const code = randomDigits(6), ticket = randomId(), th = await d.keys.hash('ticket', ticket);
+  // 会員の枠を使えるのは、年齢確認を終えた人だけ。登録だけをくり返して会員の枠を減らすことはできない
+  const known = await one(d, "SELECT 1 FROM users WHERE email_hash=? AND age_status='approved'", h);
+  await run(d, 'INSERT INTO login_codes (ticket_hash,email_hash,code_hash,expires_at,sent_at) VALUES (?,?,?,?,?)',
+    th, h, await d.keys.hash('code', th + code), d.now() + LIMITS.codeMinutes * 60000, d.now());
+  if (!(await takeMail(d, known ? 'member' : 'fresh'))) { console.error('mail quota: code not sent'); return ticket; }
   await d.mailer.send({
     to: email, subject: '確認コードのお知らせ',
     text: `確認コード: ${code}\n\n${LIMITS.codeMinutes}分以内に、開いている画面へ入力してください。\n心当たりがない場合は、このメールを消してください。`,
@@ -43,11 +68,11 @@ export async function issueCode(d: Deps, email: string): Promise<string> {
 }
 export type LoginResult = { ok: true; user: User } | { ok: false; reason: string };
 export async function verifyCode(d: Deps, email: string, code: string, ticket: string): Promise<LoginResult> {
-  const h = await d.keys.hash('email', email);
+  const h = await d.keys.hash('email', email), th = await d.keys.hash('ticket', ticket);
   // 先に回数を増やしてから照合する(同時に試されても上限を超えない)
   const row = await one<{ code_hash: string; attempts: number }>(d,
-    'UPDATE login_codes SET attempts=attempts+1 WHERE email_hash=? AND ticket_hash=? AND expires_at>? AND attempts<5 RETURNING code_hash, attempts', h, await d.keys.hash('ticket', ticket), d.now());
-  if (!row || row.code_hash !== (await d.keys.hash('code', h + code))) return { ok: false, reason: 'コードが違うか、期限が切れています。5回まちがえたときは、もう一度送ってください。' };
+    'UPDATE login_codes SET attempts=attempts+1 WHERE email_hash=? AND ticket_hash=? AND expires_at>? AND attempts<5 RETURNING code_hash, attempts', h, th, d.now());
+  if (!row || row.code_hash !== (await d.keys.hash('code', th + code))) return { ok: false, reason: 'コードが違うか、期限が切れています。5回まちがえたときは、もう一度送ってください。' };
   await run(d, 'DELETE FROM login_codes WHERE email_hash=?', h);
   if (await one(d, 'SELECT 1 FROM banned WHERE email_hash=? AND until>?', h, d.now())) return { ok: false, reason: 'このメールアドレスでは利用できません。' };
   const found = await one<User>(d, `${USER} WHERE u.email_hash=?`, h);
@@ -198,8 +223,16 @@ export async function admitMen(d: Deps, n: number): Promise<number> {
 }
 
 // ---- メール(用途が分かる言葉を入れない) ----
-export async function notifyMail(d: Deps, u: { id: string; email_enc: string }, subject: string, body = '新しいお知らせがあります。ログインしてご確認ください。'): Promise<void> {
-  try { await d.mailer.send({ to: await emailOf(d, u), subject, text: body }); } catch { console.error('mail failed'); } // 宛先は記録しない
+const NEWS = '新しいお知らせがあります。ログインしてご確認ください。';
+/** 送れたら true。送れなかったものは控えに入れ、定期処理で送り直す(新着のお知らせだけは、次の日にまた作るので控えない)。 */
+export async function notifyMail(d: Deps, u: { id: string; email_enc: string }, subject: string, body = NEWS, kind: 'news' | 'other' = 'other'): Promise<boolean> {
+  const sent = (await trySend(d, u, subject, body, kind)) === 'sent';
+  if (!sent && kind === 'other') { const id = randomId(); await run(d, 'INSERT INTO outbox (id,user_id,subject,body_enc,at) SELECT ?1,id,?3,?4,?5 FROM users WHERE id=?2', id, u.id, subject, await d.keys.seal('outbox:' + id, body), d.now()); }
+  return sent;
+}
+export async function trySend(d: Deps, u: { id: string; email_enc: string }, subject: string, body: string, kind: 'news' | 'other'): Promise<'sent' | 'full' | 'failed'> {
+  if (!(await takeMail(d, kind))) return 'full';
+  try { await d.mailer.send({ to: await emailOf(d, u), subject, text: body }); return 'sent'; } catch { console.error('mail failed'); return 'failed'; } // 宛先は記録しない
 }
 
 // ---- 会話の終わりと、通報できる相手 ----
@@ -243,7 +276,8 @@ export async function deleteUser(d: Deps, id: string): Promise<void> {
   await d.db.batch([
     d.db.prepare("UPDATE payments SET status='cancelled' WHERE user_id=? AND status='waiting'").bind(id),
     d.db.prepare('DELETE FROM login_codes WHERE email_hash=(SELECT email_hash FROM users WHERE id=?)').bind(id),
-    d.db.prepare("DELETE FROM rate_limits WHERE substr(k, instr(k, ':')+1) IN (?1, (SELECT email_hash FROM users WHERE id=?1))").bind(id),
+    // 回数の記録は、最後の「:」のあとに会員の番号かアドレスの照合用の値が付く
+    d.db.prepare("DELETE FROM rate_limits WHERE k LIKE '%:'||?1 ESCAPE '\\' OR k LIKE '%:'||(SELECT replace(email_hash,'_','\\_') FROM users WHERE id=?2) ESCAPE '\\'").bind(id.replaceAll('_', '\\_'), id),
     d.db.prepare('DELETE FROM users WHERE id=?').bind(id), // ほかの表は外部キーで一緒に消える
   ]);
 }
