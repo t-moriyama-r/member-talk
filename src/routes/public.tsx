@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { LIMITS } from '../config.ts';
 import type { AppEnv, C } from '../deps.ts';
 import { issueCode, rateLimit, sessionUser, setting, startSession, verifyCode } from '../store.ts';
-import { dateTimeLabel, normalizeEmail, yen } from '../util.ts';
+import { dateTimeLabel, netOf, normalizeEmail, yen } from '../util.ts';
 import { Flash, Head, Icon, Page } from '../views/ui.tsx';
 
 export const pub = new Hono<AppEnv>();
@@ -61,7 +61,7 @@ const LoginPage = (c: C, p: { email?: string; bad?: string; code?: boolean; tick
         {p.code ? (
           <form method="post" action="/login/verify" class="form">
             <p><b>{p.email}</b> に6桁の確認コードを送りました。{LIMITS.codeMinutes}分以内に入力してください。</p>
-            <p class="note">件名は「確認コードのお知らせ」です。</p>
+            <p class="note">件名は「確認コードのお知らせ」です。はじめての方には、登録が多い日はコードを送れないことがあります。届かないときは、次の日にお試しください。</p>
             <input type="hidden" name="email" value={p.email} /><input type="hidden" name="ticket" value={p.ticket} />
             <label for="code">確認コード</label>
             <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength={6} required class="codebox" />
@@ -81,20 +81,21 @@ const LoginPage = (c: C, p: { email?: string; bad?: string; code?: boolean; tick
       </main>
     </Page>, status);
 };
-const net64 = (a: string) => { const [l = '', r = ''] = a.split('::'), x = l.split(':').filter(Boolean), y = r.split(':').filter(Boolean); return [...x, ...Array(Math.max(0, 8 - x.length - y.length)).fill('0'), ...y].slice(0, 4).join(':'); };
 pub.get('/login', (c) => LoginPage(c, {}));
 pub.post('/login', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), email = normalizeEmail(f.email);
   if (!email) return LoginPage(c, { email: String(f.email ?? ''), bad: 'メールアドレスの形が正しくありません。' }, 400);
   // IPアドレスそのものは残さず、鍵つきハッシュで回数だけ数える
-  // IPv6は1つの契約で多数のアドレスを使えるので、前半(/64)でまとめて数える
   const addr = c.req.header('cf-connecting-ip') ?? 'local';
   // 回数を数えるより先に確かめる。機械からの送信で、本人の回数やメールの枠が減らないようにする
   if (d.human && !(await d.human(String(f['cf-turnstile-response'] ?? ''), c.req.header('cf-connecting-ip'), new URL(c.req.url).hostname))) return LoginPage(c, { email, bad: '人の操作かを確かめられませんでした。画面の確認が終わってから、もう一度押してください。' }, 400);
-  const ip = await d.keys.hash('ip', addr.includes(':') ? net64(addr) : addr), h = await d.keys.hash('email', email);
-  const ok = (await rateLimit(d, 'ip:' + ip, 20, 3600000)) && (await rateLimit(d, 'mail1:' + h, 1, 30000)) && (await rateLimit(d, 'mail:' + h, 5, 3600000)) && (await rateLimit(d, 'mail:all', LIMITS.codesPerDay, 86400000));
+  const ip = await d.keys.hash('ip', netOf(addr)), h = await d.keys.hash('email', email);
+  // 前にログインした端末は、別に数える。ほかの人が頼み続けても、本人は入れる
+  const mine = d.session.known?.(c) === (await d.keys.hash('device', h));
+  const ok = (await rateLimit(d, 'ip:' + ip, 20, 3600000)) && (await rateLimit(d, `mail1:${ip}:${h}`, 1, 30000)) && (await rateLimit(d, `mail:${ip}:${h}`, 5, 3600000)) && (await rateLimit(d, (mine ? 'mine:' : 'mail:') + h, 12, 86400000));
   if (!ok) return LoginPage(c, { email, bad: '送信の回数が多すぎます。少し時間をおいてください。' }, 429);
-  let ticket = ''; try { ticket = await issueCode(d, email); } catch { console.error('login mail failed'); return LoginPage(c, { email, bad: 'メールを送れませんでした。少し時間をおいてお試しください。' }, 400); }
+  const { ticket, send } = await issueCode(d, email, mine);
+  if (d.later) d.later(send()); else await send();
   return LoginPage(c, { email, code: true, ticket });
 });
 pub.post('/login/verify', async (c) => {
@@ -103,6 +104,7 @@ pub.post('/login/verify', async (c) => {
   const r = await verifyCode(d, email, String(f.code ?? '').normalize('NFKC').trim(), ticket);
   if (!r.ok) return LoginPage(c, { email, code: true, ticket, bad: r.reason }, 400);
   d.session.write(c, await startSession(d, r.user.id), LIMITS.sessionDays * 86400);
+  d.session.remember?.(c, await d.keys.hash('device', r.user.email_hash));
   return c.redirect('/home', 303);
 });
 

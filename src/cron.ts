@@ -1,6 +1,6 @@
 import { DAY, LIMITS } from './config.ts';
 import type { Deps, User } from './deps.ts';
-import { all, counts, notifyMail, run, setSetting } from './store.ts';
+import { all, counts, notifyMail, run, setSetting, trySend } from './store.ts';
 import { jstDay } from './util.ts';
 
 /** 10分ごとに動かす。1回の仕事は小さくし、残りは次の回に回す。何度動いても結果は同じ。 */
@@ -38,11 +38,24 @@ export async function housekeeping(d: Deps): Promise<void> {
     d.db.prepare('DELETE FROM banned WHERE until<=?').bind(now),
     d.db.prepare("DELETE FROM reports WHERE (status='closed' AND closed_at<?1) OR created_at<?2").bind(now - LIMITS.evidenceDays * DAY, now - LIMITS.openReportDays * DAY),
     d.db.prepare('DELETE FROM matches WHERE ended_at<?').bind(now - LIMITS.endedTalkDays * DAY),
+    d.db.prepare('DELETE FROM outbox WHERE at<?').bind(now - 3 * DAY),
     d.db.prepare('DELETE FROM usage WHERE day<?').bind(jstDay(now - 60 * DAY)),
+    d.db.prepare('DELETE FROM mail_days WHERE day<?').bind(jstDay(now - 60 * DAY)),
+    d.db.prepare('DELETE FROM member_usage WHERE day<?').bind(jstDay(now - 2 * DAY)),
     d.db.prepare('DELETE FROM audit_log WHERE at<?').bind(now - 365 * DAY),
   ]);
 
   let budget: number = LIMITS.mailsPerRun;
+  // 送れなかったお知らせを送り直す
+  const late = await all<{ id: string; user_id: string; email_enc: string; subject: string; body_enc: string }>(d, 'SELECT o.*, u.email_enc FROM outbox o JOIN users u ON u.id=o.user_id WHERE o.next_at<=? ORDER BY o.next_at LIMIT ?', now, budget);
+  for (const o of late) {
+    const r = await trySend(d, { id: o.user_id, email_enc: o.email_enc }, o.subject, await d.keys.open('outbox:' + o.id, o.body_enc), 'other');
+    if (r === 'full') break;
+    // 届かないアドレスが1つあっても、ほかの人の分を止めない。間をあけて送り直し、3日でやめる
+    if (r === 'sent') await run(d, 'DELETE FROM outbox WHERE id=?', o.id);
+    else await run(d, 'UPDATE outbox SET tries=tries+1, next_at=?2+1800000*(1<<MIN(tries,5)) WHERE id=?1', o.id, now);
+    budget--;
+  }
   // 利用期限の案内(7日前と当日)。続きを申し込み済みの人には送らない
   const due = await all<User & { pid: string; step: number }>(d, `SELECT u.*, y.id AS pid, CASE WHEN u.paid_until-?1<=?2 THEN 2 ELSE 1 END AS step
     FROM users u JOIN payments y ON y.user_id=u.id AND y.status='confirmed' AND y.period_end=u.paid_until
@@ -70,7 +83,7 @@ export async function housekeeping(d: Deps): Promise<void> {
           AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_id=x.id) OR (b.from_id=x.id AND b.to_id=u.id))))
     LIMIT ?2`, today, budget);
   for (const u of people) {
+    if ((await notifyMail(d, u, 'お知らせがあります', undefined, 'news')) === 'full') break; // 枠が足りなければ、次の日に送る。届かない人は今日の分を終えたことにし、ほかの人を待たせない
     await run(d, 'UPDATE users SET notified_day=? WHERE id=?', today, u.id);
-    await notifyMail(d, u, 'お知らせがあります');
   }
 }

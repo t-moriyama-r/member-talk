@@ -1,7 +1,7 @@
 import { DAY, LIMITS } from './config.ts';
 import { randomId } from './crypto.ts';
 import type { Deps, User } from './deps.ts';
-import { emailOf, one, run, userById } from './store.ts';
+import { notifyMail, one, run, userById } from './store.ts';
 import { dayLabel, yen } from './util.ts';
 
 export interface Payment {
@@ -46,12 +46,7 @@ export async function confirmPayment(d: Deps, id: string, received: number, day:
     const o = d.config.operator;
     // 入金からすぐに使えるときは、運営者の住所を載せない。使い始めが先になるとき(前倒しの更新)は、特定商取引法13条の通知にあたるので載せる
     const who = done.period_start! > now ? `氏名: ${o.name}\n住所: ${o.address}\n電話: ${o.tel}` : `運営者の氏名、住所、電話番号は、ご請求があればお知らせします。\n${o.mail}`;
-    try {
-      await d.mailer.send({
-        to: await emailOf(d, u), subject: 'お支払いを確認しました',
-        text: `お支払いを確認しました。\n\n受け取った金額: ${yen(p.amount)}\n受け取った日: ${day}\nご利用できる期間: ${dayLabel(done.period_start!)}から${dayLabel(done.period_end!)}まで\n自動更新はありません。\n\n${d.config.mailFromName}\n${who}`,
-      });
-    } catch { console.error('mail failed'); }
+    await notifyMail(d, u, 'お支払いを確認しました', `お支払いを確認しました。\n\n受け取った金額: ${yen(p.amount)}\n受け取った日: ${day}\nご利用できる期間: ${dayLabel(done.period_start!)}から${dayLabel(done.period_end!)}まで\n自動更新はありません。\n\n${d.config.mailFromName}\n${who}`);
   }
   return { ok: true };
 }

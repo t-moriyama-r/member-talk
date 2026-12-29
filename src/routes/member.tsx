@@ -36,7 +36,10 @@ member.use('*', async (c, next) => {
     d.session.write(c, t, LIMITS.sessionDays * 86400);
   }
   c.set('user', u);
-  await next();
+  // 1人の使いすぎで、全員のサービスが止まらないようにする。退会とログアウトは、上限のあとでもできる
+  if (d.quota && !/^\/(logout|me\/leave)$/.test(path) && (await d.quota.over(u.id)))
+    return c.html(<Page config={d.config}><Head title="今日はここまで" /><main class="pad"><Empty title="今日の利用の上限に達しました"><p>朝9時を過ぎると、また使えます。</p><p><a class="sub" href="/me/leave">退会する</a></p></Empty></main></Page>, 429);
+  try { await next(); } finally { await d.quota?.done(u.id).catch(() => console.error('usage not written')); }
 });
 
 const cfg = (c: C) => c.get('deps').config;
@@ -129,6 +132,7 @@ member.get('/start/age', async (c) => {
 member.post('/start/age', async (c) => {
   const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody(), doc = pick(docTypesFor(u.gender), f.doc_type);
   if (!doc || !f.covered || !(f.image instanceof File)) return c.json({ error: '書類の種類と画像を確認してください。' }, 400);
+  if (d.fileLevel === 2) return c.json({ error: 'いまは画像を受け取れません。朝9時を過ぎてから、もう一度お試しください。' }, 503);
   if (f.image.size > LIMITS.ageImageBytes) return c.json({ error: '画像が大きすぎます。' }, 400);
   const bytes = new Uint8Array(await f.image.arrayBuffer()), bad = checkJpeg(bytes, LIMITS.ageImageBytes);
   if (bad) return c.json({ error: bad }, 400);
@@ -381,7 +385,7 @@ member.post('/me/photo', async (c) => {
   const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody(), level = Number(f.level);
   if (!(f.clear instanceof File) || !(f.blur instanceof File) || !(level >= 1 && level <= 5)) return c.json({ error: '写真を選んでください。' }, 400);
   if (f.clear.size > LIMITS.clearPhotoBytes || f.blur.size > LIMITS.blurPhotoBytes) return c.json({ error: '写真が大きすぎます。' }, 400);
-  if (d.level) return c.json({ error: 'いまは新しい写真の受け付けを止めています。' }, 503);
+  if (d.level || d.fileLevel) return c.json({ error: 'いまは新しい写真の受け付けを止めています。' }, 503);
   const clear = new Uint8Array(await f.clear.arrayBuffer()), blur = new Uint8Array(await f.blur.arrayBuffer());
   const bad = checkJpeg(clear, LIMITS.clearPhotoBytes) ?? checkJpeg(blur, LIMITS.blurPhotoBytes);
   if (bad) return c.json({ error: bad }, 400);
@@ -471,6 +475,6 @@ member.post('/me/leave', async (c) => {
   if (!(await c.req.parseBody()).sure) return back(c, '/me/leave');
   if (c.get('user').status === 'suspended') await S.ban(d, c.get('user').email_hash); // 停止を、退会と登録し直しで逃れさせない
   await S.deleteUser(d, c.get('user').id);
-  d.session.clear(c);
+  d.session.clear(c); d.session.remember?.(c, null);
   return c.html(<Page config={cfg(c)}><Head title="退会しました" /><main class="pad"><Empty title="退会の手続きが終わりました"><p>プロフィール、写真、メッセージ、メールアドレスを消しました。ご利用ありがとうございました。</p></Empty></main></Page>);
 });

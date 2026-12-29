@@ -10,11 +10,13 @@ export const kvFiles = (kv: KVNamespace): FileStore => ({
   delete: async (ks) => { await Promise.all(ks.map((k) => kv.delete(k))); },
 });
 
-const NAME = '__Host-s';
+const NAME = '__Host-s', MARK = '__Host-d';
 export const cookieSession: SessionTransport = {
   read: (c) => getCookie(c, NAME),
   write: (c, t, maxAge) => setCookie(c, NAME, t, { path: '/', secure: true, httpOnly: true, sameSite: 'Lax', maxAge }),
   clear: (c) => void deleteCookie(c, NAME, { path: '/', secure: true }),
+  known: (c) => getCookie(c, MARK),
+  remember: (c, m) => (m ? setCookie(c, MARK, m, { path: '/', secure: true, httpOnly: true, sameSite: 'Lax', maxAge: 180 * 86400 }) : void deleteCookie(c, MARK, { path: '/', secure: true })),
 };
 
 /** 外のサイトから勝手に送信させない。 */

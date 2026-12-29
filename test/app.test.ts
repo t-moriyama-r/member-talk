@@ -236,7 +236,7 @@ test('TC-91 どのメールにも、サービスの中身が分かる言葉が�
 test('TC-92 使用量: 80%で登録と写真を止め、95%で全体を止める。D1の行数を数えられる', async () => {
   assert.equal(levelOf({ read: 1, written: 1 }), 0); assert.equal(levelOf({ read: 0, written: 72_000 }), 1); assert.equal(levelOf({ read: 4_400_000, written: 0 }), 2);
   const k = await kit(), f = await k.person('f'); k.over.level = 1; assert.equal((await f.req('/me/photo', { level: '3', clear: jpeg(), blur: jpeg() })).status, 503); const n = await k.login('new@example.test'); assert.equal(n.s.token, undefined); assert.equal((await f.req('/search')).status, 200);
-  const b = new Budget(), db = meter({ prepare: () => ({ bind() { return this; }, all: async () => ({ results: [{ a: 1 }], meta: { rows_read: 7, rows_written: 2 } }) }), batch: async (l: any[]) => l.map(() => ({ meta: { rows_read: 1, rows_written: 1 } })) } as any, b.add); await db.prepare('x').bind(1).first(); await db.batch([db.prepare('y')]); assert.deepEqual((b as any).pend, { read: 8, written: 3 });
+  const b = new Budget(), db = meter({ prepare: () => ({ bind() { return this; }, all: async () => ({ results: [{ a: 1 }], meta: { rows_read: 7, rows_written: 2 } }) }), batch: async (l: any[]) => l.map(() => ({ meta: { rows_read: 1, rows_written: 1 } })) } as any, b.add); await db.prepare('x').bind(1).first(); await db.batch([db.prepare('y')]); assert.equal((b as any).pend.read, 8); assert.equal((b as any).pend.written, 3);
 });
 test('TC-93 1画面の問い合わせは多くても15回。画面は毎回、保存しない指定で返す', async () => {
   const k = await kit(), f = await k.person('f'), m = await k.person('m'), id = await k.match(f, m);
@@ -296,7 +296,7 @@ test('TC-64 利用停止や強制退会は、退会して登録し直しても�
 test('TC-65 対応しないままの通報も、180日で消える', async () => { const k = await kit(), f = await k.person('f'), m = await k.person('m'); await f.req(`/u/${m.id}/report`, { category: 'その他', detail: 'x' }); k.tick(181 * k.DAY); await housekeeping(k.deps()); assert.equal(k.q('SELECT * FROM reports').length, 0); });
 test('TC-07 確認コードは、送り元を変えられても1日の合計で止まる。IPv6は同じ契約をまとめて数える', async () => {
   const k = await kit(); const post = (email: string, ip: string) => { const f = new FormData(); f.set('email', email); return k.app.request('https://app.test/login', { method: 'POST', body: f, headers: { 'cf-connecting-ip': ip } }); };
-  let ok = 0; for (let i = 0; i < 100; i++) if ((await post(`a${i}@x.test`, `198.51.100.${i}`)).status === 200) ok++; assert.equal(ok, LIMITS.codesPerDay);
+  let ok = 0; for (let i = 0; i < 100; i++) if ((await post(`a${i}@x.test`, `198.51.100.${i}`)).status === 200) ok++; assert.equal(ok, 100, '応答は変えない'); assert.equal(k.mails.length, LIMITS.newCodesPerDay);
   const j = await kit(); let v6 = 0; for (let i = 0; i < 30; i++) { const f = new FormData(); f.set('email', `b${i}@x.test`); if ((await j.app.request('https://app.test/login', { method: 'POST', body: f, headers: { 'cf-connecting-ip': `2001:db8:1:2::${i.toString(16)}` } })).status === 200) v6++; } assert.equal(v6, 20);
 });
 test('TC-95 公開版の入口: 外からの送信、設定のない管理画面、1分60回を超える操作を断る', async () => {
