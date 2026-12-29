@@ -78,11 +78,12 @@ test('TC-109 メールの枠: どの順に使っても合計は1日95通まで�
   }
 });
 test('TC-110 ほかの人が頼み続けても、前にログインした端末からは入れる。ほかの会員の1通目も残る', async () => {
-  const k = await kit(), people = []; for (let i = 0; i < 7; i++) people.push(await k.person('f')); k.tick(k.DAY); k.mails.length = 0; let mark: string | undefined; k.over.session = { ...k.deps().session, known: () => mark };
+  const k = await kit(), people: Awaited<ReturnType<typeof k.person>>[] = []; for (let i = 0; i < 7; i++) people.push(await k.person('f')); k.tick(k.DAY); k.mails.length = 0; let mark: string | undefined; k.over.session = { ...k.deps().session, known: () => mark };
   let ip = 0; const at = (email: string) => { const b = new FormData(); b.set('email', email); return k.app.request('https://app.test/login', { method: 'POST', body: b, headers: { 'cf-connecting-ip': `198.51.100.${++ip}` } }); };
-  for (let i = 0; i < 60; i++) { await takeMail(k.deps(), 'fresh'); await takeMail(k.deps(), 'other'); } for (const p of people.slice(0, 6)) for (let i = 0; i < 14; i++) await at(p.email);
+  for (let i = 0; i < 60; i++) { await takeMail(k.deps(), 'fresh'); await takeMail(k.deps(), 'other'); } for (const p of people.slice(0, 6)) for (let i = 0; i < 42; i++) await at(p.email);
   assert.equal((await at(people[0]!.email)).status, 429); mark = await k.keys.hash('device', await k.keys.hash('email', people[0]!.email)); assert.equal((await at(people[0]!.email)).status, 200); assert.equal(k.mails.at(-1)!.to, people[0]!.email);
   assert.equal((await at(people[1]!.email)).status, 429, 'ほかの人の印では通らない'); mark = undefined; await at(people[6]!.email); assert.equal(k.mails.at(-1)!.to, people[6]!.email);
+  await at(people[6]!.email); assert.equal(k.mails.filter((x) => x.to === people[6]!.email).length, 2, '先にほかの人が頼んでいても、別の回線の本人にも届く');
 });
 test('TC-111 新着のお知らせ: 届かない人が1人いても、ほかの人には届く。手続きのお知らせは、送信会社が半日止まっても失われない', async () => {
   const k = await kit(), w = [await k.person('f'), await k.person('f'), await k.person('f')], m = await k.person('m'); for (const f of w) await m.req(`/u/${f.id}/like`, {}); k.tick(k.DAY); k.mails.length = 0;

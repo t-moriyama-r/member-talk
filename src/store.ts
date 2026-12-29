@@ -52,16 +52,18 @@ export async function takeMail(d: Deps, kind: MailKind): Promise<boolean> {
 /**
  * 返す値は、コードを頼んだ画面の印。コードは画面ごとに別に持つので、ほかの人が同じアドレスで頼んでも、本人に届いたコードは使える。
  * 送るのは応答を返したあと。枠が足りないとき、送るのに失敗したときも、応答とかかる時間は変えない(会員かどうかを調べる手がかりにしない)。
- * mine は、前にそのアドレスでログインした端末からの依頼かどうか。
+ * mine は、前にそのアドレスでログインした端末からの依頼かどうか。net は回線(鍵つきハッシュ)。
+ * 会員の枠は、その日にその回線から初めて頼まれた分に使う(1人につき3回線まで)。ほかの人が先に頼んでいても、本人の1通目は届く。
  */
-export async function issueCode(d: Deps, email: string, mine = false): Promise<{ ticket: string; send: () => Promise<void> }> {
+export async function issueCode(d: Deps, email: string, mine = false, net = ''): Promise<{ ticket: string; send: () => Promise<void> }> {
   const h = await d.keys.hash('email', email);
   const code = randomDigits(6), ticket = randomId(), th = await d.keys.hash('ticket', ticket);
   // 会員の枠を使えるのは、年齢確認を終えた人だけ。登録だけをくり返して会員の枠を減らすことはできない
   const known = await one(d, "SELECT 1 FROM users WHERE email_hash=? AND age_status='approved'", h);
   await run(d, 'INSERT INTO login_codes (ticket_hash,email_hash,code_hash,expires_at,sent_at) VALUES (?,?,?,?,?)',
     th, h, await d.keys.hash('code', th + code), d.now() + LIMITS.codeMinutes * 60000, d.now());
-  const first = await rateLimit(d, `first:${new Date(d.now()).toISOString().slice(0, 10)}:${h}`, 1, DAY);
+  const day = new Date(d.now()).toISOString().slice(0, 10);
+  const first = (await rateLimit(d, `net:${day}:${net}:${h}`, 1, DAY)) && (await rateLimit(d, `first:${day}:${h}`, LIMITS.netsPerDay, DAY));
   const room = await takeMail(d, !known ? 'fresh' : mine || first ? 'member' : 'again');
   const send = async () => {
     if (!room) return console.error('mail quota: code not sent');
@@ -102,7 +104,7 @@ export async function startSession(d: Deps, userId: string): Promise<string> {
 }
 export async function sessionUser(d: Deps, token: string | undefined): Promise<User | null> {
   if (!token) return null;
-  return one<User>(d, `SELECT u.*, p.nickname FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN profiles p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?`,
+  return one<User>(d, `SELECT u.*, p.nickname FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN profiles p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>? AND u.status<>'left'`,
     await d.keys.hash('session', token), d.now());
 }
 export const emailOf = (d: Deps, u: { id: string; email_enc: string }) => d.keys.open('email:' + u.id, u.email_enc);
@@ -124,13 +126,16 @@ export const hasPaid = (d: Deps, u: User) => u.gender === 'f' || (u.paid_until ?
 /** SQL: 会員として表に出てよい人 */
 const READY = `u.status='active' AND u.privacy_at IS NOT NULL AND u.age_status='approved' AND p.user_id IS NOT NULL AND (u.gender='f' OR u.admitted_at IS NOT NULL)`;
 
+/** SQL: ?1 と u の会話が続いているか。「知人に見せない」は、続いている会話には効かない(消えた相手から、登録しているのがだれかを知られないため) */
+const TALKING = 'EXISTS (SELECT 1 FROM matches m WHERE m.ended_at IS NULL AND m.a_id=MIN(?1,u.id) AND m.b_id=MAX(?1,u.id))';
+
 /** SQL: 見る人 ?1 から u が見えてよいか。いいね・検索・プロフィール・写真のすべてで同じ条件を使う。 */
 export const VISIBLE = `${READY} AND u.id<>?1
   AND u.gender<>(SELECT gender FROM users WHERE id=?1)
   AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=?1 AND b.to_hash=u.email_hash) OR (b.from_id=u.id AND b.to_hash=(SELECT email_hash FROM users WHERE id=?1)))
-  AND NOT EXISTS (SELECT 1 FROM hidden_contacts h WHERE h.user_id=u.id AND h.email_hash=(SELECT email_hash FROM users WHERE id=?1))
+  AND (NOT EXISTS (SELECT 1 FROM hidden_contacts h WHERE h.user_id=u.id AND h.email_hash=(SELECT email_hash FROM users WHERE id=?1)) OR ${TALKING})
   AND (u.hidden=0 OR EXISTS (SELECT 1 FROM likes l WHERE l.from_id=u.id AND l.to_id=?1)
-        OR EXISTS (SELECT 1 FROM matches m WHERE m.ended_at IS NULL AND m.a_id=MIN(?1,u.id) AND m.b_id=MAX(?1,u.id)))`;
+        OR ${TALKING})`;
 
 export interface Card {
   id: string; gender: 'f' | 'm'; birth_year: number; seen_day: string | null; created_at: number;
@@ -252,7 +257,11 @@ export const endStatements = (d: Deps, me: string, other: string) => [
   d.db.prepare('DELETE FROM likes WHERE (from_id=?1 AND to_id=?2) OR (from_id=?2 AND to_id=?1)').bind(me, other),
   d.db.prepare('DELETE FROM photo_grants WHERE (owner_id=?1 AND viewer_id=?2) OR (owner_id=?2 AND viewer_id=?1)').bind(me, other),
 ];
-export const block = (d: Deps, me: string, r: Reportable) => d.db.batch([d.db.prepare('INSERT OR IGNORE INTO blocks (id,from_id,to_hash,to_id,label,at) VALUES (?,?,?,?,?,?)').bind(randomId(), me, r.email_hash, r.id, r.nickname, d.now()), ...endStatements(d, me, r.id)]);
+/** 相手が登録し直していて、いまの登録と会話が続いているときは、それも終える。 */
+export const block = async (d: Deps, me: string, r: Reportable) => { const now = await one<{ id: string }>(d, 'SELECT id FROM users WHERE email_hash=? AND id<>?', r.email_hash, r.id); return d.db.batch([...(now ? endStatements(d, me, now.id) : []), d.db.prepare('INSERT OR IGNORE INTO blocks (id,from_id,to_hash,to_id,label,at) VALUES (?,?,?,?,?,?)').bind(randomId(), me, r.email_hash, r.id, r.nickname, d.now()), ...endStatements(d, me, r.id)]); };
+
+/** 会話を残すことへの同意を取り消した人の、7日を過ぎた会話を消す。 */
+export const dropKept = (d: Deps, me: string) => d.db.prepare('DELETE FROM matches WHERE (a_id=?1 OR b_id=?1) AND ended_at<?2').bind(me, d.now() - LIMITS.endedTalkDays * DAY);
 
 export interface Reportable { id: string; nickname: string; member_no: string; email_hash: string; match_id: string | null }
 /** 通報とブロックができる相手: いま見える人、会話が終わって7日以内の人、自分がブロックした人。先にブロックされても、相手が退会しても通報できる。 */
@@ -281,32 +290,40 @@ export async function putFile(d: Deps, key: string, bytes: Uint8Array<ArrayBuffe
   await run(d, 'INSERT INTO file_drafts (k,at) VALUES (?,?)', key, d.now());
   let ok = false;
   try { await d.files.put(key, await d.keys.sealBytes(key, bytes), ttl); ok = await save(); } catch { console.error('file save failed'); }
-  if (!ok) await d.files.delete([key]);
-  await run(d, 'DELETE FROM file_drafts WHERE k=?', key);
+  if (ok) await run(d, 'DELETE FROM file_drafts WHERE k=?', key);
+  else await dropFiles(d, [key]);
   return ok;
+}
+/** 消す画像の控え。表の書き換えと同じ batch に入れ、そのあとで dropFiles を呼ぶ。at=0 は、すぐに消してよい印。 */
+export const dropLater = (d: Deps, key: string) => d.db.prepare('INSERT INTO file_drafts (k,at) VALUES (?,0) ON CONFLICT(k) DO UPDATE SET at=0').bind(key);
+/** 画像を消す。置き場所の不調で消せなくても、済んだ手続きは止めない。控えが残り、housekeeping がもう一度消す。 */
+export async function dropFiles(d: Deps, keys: (string | null | undefined)[]): Promise<void> {
+  const ks = keys.filter((k): k is string => !!k);
+  if (!ks.length) return;
+  await d.db.batch(ks.map((k) => dropLater(d, k)));
+  try { await d.files.delete(ks); } catch { return console.error('file delete failed; will retry'); }
+  await d.db.batch(ks.map((k) => d.db.prepare('DELETE FROM file_drafts WHERE k=?').bind(k)));
 }
 
 // ---- 退会 ----
 export const ban = (d: Deps, emailHash: string) => run(d, 'INSERT OR REPLACE INTO banned (email_hash,until) VALUES (?,?)', emailHash, d.now() + LIMITS.banDays * DAY);
-const clean = async (d: Deps, id: string) => {
-  const files = await all<{ k: string }>(d, `SELECT file_key AS k FROM age_checks WHERE user_id=?1 AND file_key IS NOT NULL
-    UNION SELECT clear_key FROM photos WHERE user_id=?1`, id);
-  if (files.length) await d.files.delete(files.map((f) => f.k));
-  return [
+const filesOf = async (d: Deps, id: string) => (await all<{ k: string }>(d, `SELECT file_key AS k FROM age_checks WHERE user_id=?1 AND file_key IS NOT NULL
+    UNION SELECT clear_key FROM photos WHERE user_id=?1`, id)).map((f) => f.k);
+const clean = (d: Deps, id: string, files: string[]) => [
+    ...files.map((k) => dropLater(d, k)),
     d.db.prepare("UPDATE payments SET status='cancelled' WHERE user_id=? AND status='waiting'").bind(id),
     d.db.prepare('DELETE FROM login_codes WHERE email_hash=(SELECT email_hash FROM users WHERE id=?)').bind(id),
     // 回数の記録は、最後の「:」のあとに会員の番号かアドレスの照合用の値が付く
     d.db.prepare("DELETE FROM rate_limits WHERE substr(k,-1-length(?1))=':'||?1 OR substr(k,-44)=':'||(SELECT email_hash FROM users WHERE id=?1)").bind(id),
-  ];
-};
+];
 /**
  * 退会。本人の情報はすぐに消す。会話の行だけは、印を付けて残す(論理削除)。
  * 残った人が通報できるように、番号、ニックネーム、照合用の値を7日だけ残し、housekeeping が消す。
  */
 export async function leaveUser(d: Deps, id: string): Promise<void> {
-  const now = d.now();
+  const now = d.now(), files = await filesOf(d, id);
   await d.db.batch([
-    ...(await clean(d, id)),
+    ...clean(d, id, files),
     d.db.prepare('UPDATE payments SET user_id=NULL WHERE user_id=?').bind(id),
     d.db.prepare('UPDATE matches SET ended_at=?2 WHERE ended_at IS NULL AND (a_id=?1 OR b_id=?1)').bind(id, now),
     ...['sessions', 'age_checks', 'photos', 'hidden_contacts', 'member_usage', 'outbox'].map((t) => d.db.prepare(`DELETE FROM ${t} WHERE user_id=?`).bind(id)),
@@ -317,8 +334,11 @@ export async function leaveUser(d: Deps, id: string): Promise<void> {
     d.db.prepare(`UPDATE users SET status='left', left_at=?2, left_hash=email_hash, email_hash='left:'||id, email_enc='', gender=NULL, birth_year=NULL, age_status='none', age_checked_day=NULL,
       queued_at=NULL, admitted_at=NULL, paid_until=NULL, seen_day=NULL, notified_day=NULL, terms_at=NULL, privacy_at=NULL WHERE id=?1 AND status<>'left'`).bind(id, now),
   ]);
+  await dropFiles(d, files);
 }
 /** 登録ごと、すぐに消す。18歳未満だった人に使う(会話はまだ始まっていない)。 */
 export async function eraseUser(d: Deps, id: string): Promise<void> {
-  await d.db.batch([...(await clean(d, id)), d.db.prepare('DELETE FROM users WHERE id=?').bind(id)]); // ほかの表は外部キーで一緒に消える
+  const files = await filesOf(d, id);
+  await d.db.batch([...clean(d, id, files), d.db.prepare('DELETE FROM users WHERE id=?').bind(id)]); // ほかの表は外部キーで一緒に消える
+  await dropFiles(d, files);
 }
