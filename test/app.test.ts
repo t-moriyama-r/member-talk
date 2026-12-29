@@ -89,7 +89,7 @@ test('TC-16 性別の確認: 女性は性別の書かれた書類だけを送れ
   assert.equal((await k.adm(`/admin/age/${id}`, { do: 'ok', birth })).to, '/admin/age?e=3'); assert.equal(f.row().age_status, 'pending'); assert.equal(k.files.m.size, 1);
   assert.match((await k.adm('/admin/age')).text, /書類の性別が女性になっている/);
   await k.adm(`/admin/age/${id}`, { do: 'no', reason: '書類の性別が、登録した性別と違います' }); assert.equal(k.files.m.size, 0);
-  const again = (await f.req('/start/age')).text; assert.match(again, /性別はあとから変えられません/); assert.ok(!again.includes('<option value="運転免許証"') && !again.includes('<option>運転免許証'));
+  const again = (await f.req('/start/age')).text; assert.match(again, /性別と生まれた年は、あとから変えられません/); assert.ok(!again.includes('<option value="運転免許証"') && !again.includes('<option>運転免許証'));
   assert.equal((await f.req('/start/age', { doc_type: '運転免許証', covered: '1', image: jpeg() })).status, 400); assert.equal(f.row().age_status, 'rejected');
   await f.req('/start/age', { doc_type: '健康保険の資格確認書', covered: '1', image: jpeg() }); await k.adm(`/admin/age/${k.checkId(f)}`, { do: 'ok', birth, female: '1' }); assert.equal(f.row().age_status, 'approved');
   const m = await k.person('m', { upto: 'age' }); assert.ok(!(await k.adm('/admin/age')).text.includes('name="female"')); assert.ok(!(await (await k.person('m', { upto: 'profile' })).req('/start/age')).text.includes('性別も書類で'));

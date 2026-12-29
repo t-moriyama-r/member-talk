@@ -43,6 +43,8 @@ export interface Deps {
   later?(work: Promise<unknown>): void;
   /** ログイン画面を操作しているのが人かを確かめる。公開版では必ず入る。手元と試作版では省く */
   human?(token: string, ip: string | undefined, host: string): Promise<boolean>;
+  /** 運営への知らせを送るアドレス */
+  owner?: string;
   /** 公開前に足りないもの。管理画面に出す */
   missing?: string[];
   /** 会員以外にも開いているか。準備中は運営者だけが入れる */

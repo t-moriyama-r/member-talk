@@ -1,5 +1,5 @@
 import type { Deps, FileStore } from './deps.ts';
-import { takeMail } from './store.ts';
+import { tellOwner } from './store.ts';
 
 /** 無料枠の1日は、世界時の0時(日本の朝9時)で区切られる。 */
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -107,13 +107,12 @@ export class MemberBudget {
 }
 
 /** 段階が上がったら、運営に1日1回だけ知らせる。 */
-export async function alertOwner(d: Deps, to: string | undefined): Promise<void> {
+export async function alertOwner(d: Deps): Promise<void> {
   const day = utcDay(d.now());
   const tell = async (col: 'alerted' | 'f_alerted', level: Level, text: string) => {
-    if (!level || !to) return;
+    if (!level || !d.owner) return;
     const r = await d.db.prepare(`UPDATE usage SET ${col}=?1 WHERE day=?2 AND ${col}<?1`).bind(level, day).run();
-    if (!r.meta.changes || !(await takeMail(d, 'owner'))) return;
-    try { await d.mailer.send({ to, subject: '使用量のお知らせ', text }); } catch { console.error('mail failed'); }
+    if (r.meta.changes) await tellOwner(d, '使用量のお知らせ', text);
   };
   await tell('alerted', d.level, d.level === 2 ? '今日の使用量が上限の95%を超えたため、全体を止めました。朝9時に再開します。' : '今日の使用量が上限の80%を超えたため、新しい登録と写真の追加を止めました。');
   const f = d.fileLevel ?? 0;

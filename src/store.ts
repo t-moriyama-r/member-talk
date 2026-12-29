@@ -37,7 +37,7 @@ const MAIL_ROOM: Record<MailKind, string> = {
   fresh: `fresh<${LIMITS.newCodesPerDay} AND fresh+news+other<${REST} AND ${ALL}`,
   news: `news<${LIMITS.newsPerDay} AND ${INFO}`,
   other: INFO,
-  owner: 'owner<5', // 運営への知らせ。上の数とは別に5通まで
+  owner: 'owner<10', // 運営への知らせ。上の数とは別に10通まで
 };
 /** 1通分の枠を取る。取れなければ送らない。 */
 export async function takeMail(d: Deps, kind: MailKind): Promise<boolean> {
@@ -248,6 +248,29 @@ export async function notifyMail(d: Deps, u: { id: string; email_enc: string }, 
 export async function trySend(d: Deps, u: { id: string; email_enc: string }, subject: string, body: string, kind: 'news' | 'other'): Promise<'sent' | 'full' | 'failed'> {
   if (!(await takeMail(d, kind))) return 'full';
   try { await d.mailer.send({ to: await emailOf(d, u), subject, text: body }); return 'sent'; } catch { console.error('mail failed'); return 'failed'; } // 宛先は記録しない
+}
+
+/** 運営に知らせる。会員番号や中身は書かない。 */
+export async function tellOwner(d: Deps, subject: string, text: string): Promise<boolean> {
+  if (!d.owner || !(await takeMail(d, 'owner'))) return false;
+  try { await d.mailer.send({ to: d.owner, subject, text }); return true; } catch { console.error('owner mail failed'); return false; }
+}
+/** まだ知らせていない通報があれば知らせる。通報を受けたときと、定期処理で呼ぶ。続けて届いても、間をあけて1通にまとめる。 */
+export async function tellReports(d: Deps): Promise<void> {
+  if (!d.owner) return;
+  const n = (await one<{ n: number }>(d, "SELECT COUNT(*) AS n FROM reports WHERE status='open' AND told=0"))!.n;
+  if (!n || !(await rateLimit(d, 'owner:report', 1, LIMITS.ownerNoticeMinutes * 60000 - 1000)) || !(await rateLimit(d, 'owner:day:' + jstDay(d.now()), LIMITS.ownerReportsPerDay, DAY))) return;
+  const at = d.now();
+  if (await tellOwner(d, '確認のお願い', `新しい通報が${n}件届きました。管理画面で確認してください。`)) await run(d, "UPDATE reports SET told=1 WHERE status='open' AND told=0 AND created_at<=?", at);
+}
+/** 待っている仕事を、1日2回まとめて知らせる。何もなければ送らない。 */
+export async function tellDigest(d: Deps): Promise<void> {
+  const h = new Date(d.now() + 9 * 3600000).getUTCHours(), slot = `${jstDay(d.now())}:${h}`;
+  if (!d.owner || !(LIMITS.ownerDigestHours as readonly number[]).includes(h) || (await setting(d, 'digest')) === slot) return;
+  const n = (await one<Record<string, number>>(d, `SELECT (SELECT COUNT(*) FROM reports WHERE status='open') AS 通報, (SELECT COUNT(*) FROM age_checks WHERE status='pending') AS 年齢確認,
+    (SELECT COUNT(*) FROM photos WHERE status='pending') AS 写真, (SELECT COUNT(*) FROM payments WHERE status='waiting') AS 入金の申込み, (SELECT COUNT(*) FROM refunds WHERE sent_at IS NOT NULL AND done_at IS NULL) AS 返金, (SELECT COUNT(*) FROM receipts WHERE status='open') AS 合わない入金`))!;
+  const list = Object.entries(n).filter(([, v]) => v);
+  if (!list.length || (await tellOwner(d, '確認のお願い', `待っている仕事があります。\n\n${list.map(([k, v]) => `${k}: ${v}件`).join('\n')}\n\n管理画面で確認してください。`))) await setSetting(d, 'digest', slot);
 }
 
 // ---- 会話の終わりと、通報できる相手 ----

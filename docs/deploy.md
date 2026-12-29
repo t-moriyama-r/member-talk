@@ -47,7 +47,7 @@
 |---|---|
 | `APP_SECRET` | 32文字以上の乱数。なくすとメールアドレスとメッセージを開けなくなる |
 | `RESEND_API_KEY`、`MAIL_FROM` | メール送信の鍵と差出人のアドレス |
-| `ALERT_MAIL` | 使用量の知らせ先 |
+| `ALERT_MAIL` | 運営への知らせ(通報、書類、入金、使用量)を受け取るアドレス |
 | `ACCESS_TEAM_DOMAIN`、`ACCESS_AUD` | 管理画面の入口。`ACCESS_AUD` はカンマで2つまで並べられる |
 | `TURNSTILE_SECRET` | ログイン画面のいたずら対策の鍵 |
 | `CONFIG_JSON` | `config.example.json` を写して埋めたもの。口座名義に、かっこは使えない(未記入とみなすため) |

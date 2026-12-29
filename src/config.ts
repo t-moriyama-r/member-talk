@@ -42,8 +42,11 @@ export const LIMITS = {
   openReportDays: 180,
   endedTalkDays: 7,
   keptTalkDays: 365,     // 二人とも同意した会話を残す日数(仮)。会話が終わってから数える
-  // メールは1日100通までの無料枠を、用途ごとに分けて使う(仮)。会員のログインの分は、ほかの用途に使わせない
-  mailsPerDay: 95,
+  ownerNoticeMinutes: 10, // 通報の知らせを続けて送る間隔(仮)
+  ownerReportsPerDay: 6, // 1日に送る、通報の知らせの数。超えた分は、まとめの知らせに入る(仮)
+  ownerDigestHours: [9, 18], // 書類や入金の知らせをまとめて送る時刻(日本時間、仮)
+  // メールは1日100通までの無料枠を、用途ごとに分けて使う(仮)。残りの10通は運営への知らせに使う。会員のログインの分は、ほかの用途に使わせない
+  mailsPerDay: 90,
   mailsForMembers: 50,   // 会員の確認コードのためにとっておく数
   againPerDay: 20,       // そのうち、初めて見る端末から、その日の2通目以降を頼まれた分
   netsPerDay: 3,         // 会員の枠を使える、1人あたりの回線の数
@@ -78,8 +81,9 @@ export const DOC_TYPES = ['運転免許証', 'マイナンバーカード(表面
 /** 性別が書かれている書類。女性は無料なので、女性として登録する人だけ、この中から出してもらう */
 export const GENDER_DOC_TYPES = ['マイナンバーカード(表面)', '健康保険の資格確認書', 'パスポート', '在留カード'] as const;
 export const docTypesFor = (gender: 'f' | 'm' | null): readonly string[] => (gender === 'f' ? GENDER_DOC_TYPES : DOC_TYPES);
-export const AGE_REJECT = ['画像が読み取れません', '生年月日が写っていません', '書類の名前か発行元が写っていません', '氏名・住所・顔・番号が隠れていません', '性別が写っていません', '書類の性別が、登録した性別と違います'] as const;
-export const GENDER_MISMATCH = AGE_REJECT[5];
+export const AGE_REJECT = ['画像が読み取れません', '生年月日が写っていません', '書類の名前か発行元が写っていません', '氏名・住所・顔・番号が隠れていません', '性別が写っていません', '書類の性別が、登録した性別と違います', '生まれた年が、登録した年と違います'] as const;
+/** あとから変えられない項目の違い。退会してから登録し直してもらう */
+export const FIXED_MISMATCH: readonly string[] = [AGE_REJECT[5], AGE_REJECT[6]];
 export const REPORT_CATEGORIES = [
   '18歳未満と思われる', '勧誘・営業・投資の話', 'お金のやり取りを求められた', '性別や年齢、既婚かどうかが違う',
   'しつこい・こわい・失礼', '写真やプロフィールの内容が不適切', 'その他',
