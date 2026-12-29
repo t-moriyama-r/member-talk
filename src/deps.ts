@@ -58,7 +58,7 @@ export interface Deps {
 export interface User {
   id: string; member_no: string; email_hash: string; email_enc: string;
   gender: 'f' | 'm' | null; birth_year: number | null;
-  status: 'active' | 'suspended' | 'left'; age_status: 'none' | 'pending' | 'approved' | 'rejected';
+  status: 'active' | 'suspended' | 'left'; suspended_at: number | null; age_status: 'none' | 'pending' | 'approved' | 'rejected';
   queued_at: number | null; admitted_at: number | null; paid_until: number | null; privacy_at: number | null; talk_ok: string | null;
   hidden: number; notify: number; seen_day: string | null; likes_seen_at: number; created_at: number;
   nickname: string | null; // profiles から

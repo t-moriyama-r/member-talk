@@ -1,4 +1,5 @@
 import { DAY, LIMITS } from './config.ts';
+import { DUE } from './billing.ts';
 import type { Deps, User } from './deps.ts';
 import { all, counts, dropFiles, dropLater, notifyMail, run, setSetting, trySend } from './store.ts';
 import { jstDay } from './util.ts';
@@ -49,6 +50,8 @@ export async function housekeeping(d: Deps): Promise<void> {
     // 残した会話から、ブロックの一覧や通報をたどって、だれかが分からないようにする
     d.db.prepare("UPDATE blocks SET to_id=NULL WHERE to_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
     d.db.prepare("UPDATE reports SET target_id=NULL WHERE target_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
+    // 返金先は、返金が済まなくても決めた日数で消す
+    d.db.prepare('DELETE FROM refunds WHERE (sent_at IS NULL AND created_at<?1) OR (done_at IS NULL AND sent_at<?2) OR done_at<?3').bind(now - LIMITS.refundFormDays * DAY, now - LIMITS.refundKeepDays * DAY, now - 365 * DAY),
     d.db.prepare('DELETE FROM outbox WHERE at<?').bind(now - 3 * DAY),
     d.db.prepare('DELETE FROM usage WHERE day<?').bind(jstDay(now - 60 * DAY)),
     d.db.prepare('DELETE FROM mail_days WHERE day<?').bind(jstDay(now - 60 * DAY)),
@@ -67,13 +70,13 @@ export async function housekeeping(d: Deps): Promise<void> {
     else await run(d, 'UPDATE outbox SET tries=tries+1, next_at=?2+1800000*(1<<MIN(tries,5)) WHERE id=?1', o.id, now);
     budget--;
   }
-  // 利用期限の案内(7日前と当日)。続きを申し込み済みの人には送らない
+  // 利用期限の案内(7日前と当日)。続きを支払い済みの人、利用を止めている人、返金した人には送らない
   const due = await all<User & { pid: string; step: number }>(d, `SELECT u.*, y.id AS pid, CASE WHEN u.paid_until-?1<=?2 THEN 2 ELSE 1 END AS step
     FROM users u JOIN payments y ON y.user_id=u.id AND y.status='confirmed' AND y.period_end=u.paid_until
-    WHERE u.paid_until>?1 AND u.paid_until-?1<=?3 AND y.reminded<CASE WHEN u.paid_until-?1<=?2 THEN 2 ELSE 1 END LIMIT ?4`, now, DAY, 7 * DAY, budget);
+    WHERE u.status='active' AND u.paid_until>?1 AND u.paid_until-?1<=?3 AND y.reminded<CASE WHEN u.paid_until-?1<=?2 THEN 2 ELSE 1 END LIMIT ?4`, now, DAY, 7 * DAY, budget);
   for (const u of due) {
     await run(d, 'UPDATE payments SET reminded=? WHERE id=?', u.step, u.pid);
-    await notifyMail(d, u, 'ご利用期限のお知らせ', `ご利用期限は${jstDay(u.paid_until!).replaceAll('-', '/')}です。\n自動更新はありません。続ける場合は、ログインしてお手続きください。`);
+    await notifyMail(d, u, DUE, `ご利用期限は${jstDay(u.paid_until!).replaceAll('-', '/')}です。\n自動更新はありません。続ける場合は、ログインしてお手続きください。`);
     budget--;
   }
 

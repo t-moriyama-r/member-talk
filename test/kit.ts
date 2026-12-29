@@ -54,7 +54,7 @@ export async function kit() {
   }
   const checkId = (p: Person) => q("SELECT id FROM age_checks WHERE user_id=? AND status='pending'", p.id)[0]?.id as string;
   const approve = (p: Person, birth = '1988-04-01') => adm(`/admin/age/${checkId(p)}`, { do: 'ok', birth, female: '1' });
-  async function pay(p: Person) { await p.req('/me/pay', {}); const id = q("SELECT id FROM payments WHERE user_id=? AND status='waiting'", p.id)[0].id; await adm(`/admin/payments/${id}/confirm`, { amount: '10000', day: '2027-02-10' }); return id as string; }
+  async function pay(p: Person) { await p.req('/me/pay', {}); const id = q("SELECT id FROM payments WHERE user_id=? AND status='waiting'", p.id)[0].id; await adm(`/admin/payments/${id}/confirm`, { amount: '10000', day: '2027-02-10', again: '1' }); return id as string; }
   async function match(a: Person, b: Person) { await a.req(`/u/${b.id}/like`, {}); const r = await b.req(`/u/${a.id}/like`, {}); return r.to!.split('/')[2]!; }
   const seen = (p: Person) => q('SELECT clear_key FROM photos WHERE user_id=?', p.id)[0]?.clear_key as string;
   const photo = async (p: Person, ok = true) => { const r = await p.req('/me/photo', { level: '3', clear: jpeg(), blur: jpeg(200) }); if (ok) await adm(`/admin/photos/${p.id}`, { do: 'ok', seen: seen(p) }); return r; };

@@ -324,7 +324,7 @@ export async function leaveUser(d: Deps, id: string): Promise<void> {
   const now = d.now(), files = await filesOf(d, id);
   await d.db.batch([
     ...clean(d, id, files),
-    d.db.prepare('UPDATE payments SET user_id=NULL WHERE user_id=?').bind(id),
+    ...['payments', 'refunds'].map((t) => d.db.prepare(`UPDATE ${t} SET user_id=NULL WHERE user_id=?`).bind(id)),
     d.db.prepare('UPDATE matches SET ended_at=?2 WHERE ended_at IS NULL AND (a_id=?1 OR b_id=?1)').bind(id, now),
     ...['sessions', 'age_checks', 'photos', 'hidden_contacts', 'member_usage', 'outbox'].map((t) => d.db.prepare(`DELETE FROM ${t} WHERE user_id=?`).bind(id)),
     ...['likes', 'passes'].map((t) => d.db.prepare(`DELETE FROM ${t} WHERE from_id=?1 OR to_id=?1`).bind(id)),
@@ -332,7 +332,7 @@ export async function leaveUser(d: Deps, id: string): Promise<void> {
     d.db.prepare('DELETE FROM blocks WHERE from_id=?').bind(id),
     d.db.prepare("UPDATE profiles SET area='', topics='[]', style='', times='[]', about='' WHERE user_id=?").bind(id),
     d.db.prepare(`UPDATE users SET status='left', left_at=?2, left_hash=email_hash, email_hash='left:'||id, email_enc='', gender=NULL, birth_year=NULL, age_status='none', age_checked_day=NULL,
-      queued_at=NULL, admitted_at=NULL, paid_until=NULL, seen_day=NULL, notified_day=NULL, terms_at=NULL, privacy_at=NULL WHERE id=?1 AND status<>'left'`).bind(id, now),
+      queued_at=NULL, admitted_at=NULL, paid_until=NULL, suspended_at=NULL, seen_day=NULL, notified_day=NULL, terms_at=NULL, privacy_at=NULL WHERE id=?1 AND status<>'left'`).bind(id, now),
   ]);
   await dropFiles(d, files);
 }

@@ -35,6 +35,8 @@ export const LIMITS = {
   messagesPerPage: 30,  // 一度に開く数。暗号を解く時間を抑える
   ageImageHours: 72,
   paymentWaitDays: 7,
+  refundFormDays: 30,    // 返金先を書く画面を開ける日数(仮)
+  refundKeepDays: 60,    // 返金先を受け取ってから、返金が済まなくても消すまでの日数(仮)
   reportHours: 24,
   evidenceDays: 90,
   openReportDays: 180,
