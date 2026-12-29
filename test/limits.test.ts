@@ -71,7 +71,7 @@ test('TC-108 会員かどうかが、待ち時間と応答の番号から分か�
   const a = await at(f.email, 1); assert.equal(done, 0, '送り終わるのを待たずに応答する'); const b = await at('none@x.test', 2); await Promise.all(late); assert.equal(done, 1);
   const same = async (r: Response, e: string) => (await r.text()).replace(/name="ticket" value="[^"]+"/, '').replaceAll(e, 'X'); assert.equal(a.status, 200); assert.equal(b.status, 200); assert.equal(await same(a, f.email), await same(b, 'none@x.test'));
 });
-test('TC-109 メールの枠: どの順に使っても合計は1日90通まで。お知らせが多い日も、新しい登録の分が残る', async () => {
+test('TC-109 メールの枠: どの順に使っても合計は1日86通まで。お知らせが多い日も、新しい登録の分が残る', async () => {
   for (const order of [['member', 'other', 'news', 'fresh', 'again'], ['other', 'news', 'fresh', 'member'], ['again', 'fresh', 'member', 'other']] as const) {
     const k = await kit(), n: Record<string, number> = {}; for (const o of order) for (let i = 0; i < 120; i++) if (await takeMail(k.deps(), o)) n[o] = (n[o] ?? 0) + 1;
     assert.equal(Object.values(n).reduce((a, b) => a + b, 0), LIMITS.mailsPerDay, order.join()); if (order[0] === 'other') assert.equal(n.fresh, LIMITS.newCodesKept);
