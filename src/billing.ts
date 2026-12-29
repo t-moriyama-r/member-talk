@@ -1,7 +1,7 @@
 import { DAY, LIMITS } from './config.ts';
 import { randomId } from './crypto.ts';
 import type { Deps, User } from './deps.ts';
-import { all, dropFiles, leaving, notifyMail, one, run, trySend, userById } from './store.ts';
+import { all, banning, dropFiles, leaving, notifyMail, one, run, trySend, userById } from './store.ts';
 import { dayLabel, jstDay, yen } from './util.ts';
 
 export interface Payment {
@@ -20,9 +20,9 @@ export const nextPayment = (d: Deps, u: Pick<User, 'id' | 'suspended_at'>) => on
 export async function requestPayment(d: Deps, u: User): Promise<{ payment: Payment; redirect: string | null } | null> {
   if (await nextPayment(d, u)) return null;
   await run(d, "UPDATE payments SET status='expired' WHERE user_id=? AND status='waiting' AND expires_at<=?", u.id, d.now());
-  await run(d, `INSERT OR IGNORE INTO payments (id,user_id,member_no,provider,amount,requested_at,expires_at) VALUES (?,?,?,?,?,?,?)`,
+  await run(d, `INSERT OR IGNORE INTO payments (id,user_id,member_no,provider,amount,requested_at,expires_at) SELECT ?1,id,?3,?4,?5,?6,?7 FROM users WHERE id=?2 AND status='active'`,
     randomId(), u.id, u.member_no, d.payment.id, d.config.price, d.now(), d.now() + LIMITS.paymentWaitDays * DAY);
-  const payment = (await openPayment(d, u.id))!;
+  const payment = await openPayment(d, u.id); if (!payment) return null; // 申込みの途中で退会したか、取り消した
   const r = await d.payment.start({ paymentId: payment.id, memberNo: u.member_no, amount: payment.amount });
   return { payment, redirect: r.kind === 'redirect' ? r.url : null };
 }
@@ -189,20 +189,23 @@ export const cancelNext = (d: Deps, userId: string) => locked<string | null>(d, 
   const { id, list } = await claim(d, u, p, null, u.member_no, p.amount); return { list, out: id };
 });
 /**
- * 本人の退会。始まる前の分は、同じ処理の中で返金の手続きに移す。
+ * 本人の退会。始まる前の分と、まだ使っていない「合わない入金」は、同じ処理の中で返金の手続きに移す。利用を止めている人は、登録し直しも止める。
  * 返すのは、返金先をまだ書いていない依頼の番地と、それをメールで送れたかどうか。
  */
-export async function leave(d: Deps, userId: string, link: (id: string) => string): Promise<{ asks: { id: string; amount: number }[]; mailed: boolean }> {
-  const r = await locked(d, userId, async (u) => {
-    const p = await nextPayment(d, u), c = p && (await claim(d, u, p, null, u.member_no, p.amount)), { list, files } = await leaving(d, u.id);
-    const asks = (await all<{ id: string; amount: number; payment_id: string | null }>(d, 'SELECT id,amount,payment_id FROM refunds WHERE user_id=? AND sent_at IS NULL AND done_at IS NULL ORDER BY created_at', u.id)).filter((x) => !p || x.payment_id !== p.id);
-    return { out: { u, files, asks: [...asks, ...(c ? [{ id: c.id, amount: p.amount }] : [])] }, list: [...(c?.list ?? []), ...list] };
+export async function leave(d: Deps, me: User, link: (id: string) => string): Promise<{ asks: { id: string; amount: number }[]; mailed: boolean }> {
+  const r = await locked(d, me.id, async (u) => {
+    const p = await nextPayment(d, u), claims = [...(p ? [await claim(d, u, p, null, u.member_no, p.amount)] : [])];
+    for (const x of await partsOf(d, u.member_no)) claims.push(await claim(d, u, null, x.id, u.member_no, x.amount));
+    const { list, files } = await leaving(d, u.id);
+    return { out: { u, files }, list: [...claims.flatMap((c) => c.list), ...(u.status === 'suspended' ? [banning(d, u.email_hash)] : []), ...list] };
   });
-  if (!r) return { asks: [], mailed: false };
+  // 二度押しや、答えだけが届かなかったときも、番地は必ず画面に出す
+  const asks = await all<{ id: string; amount: number }>(d, 'SELECT id,amount FROM refunds WHERE member_no=? AND sent_at IS NULL AND done_at IS NULL ORDER BY created_at, id', me.member_no);
+  if (!r) return { asks, mailed: false };
   await dropFiles(d, r.files);
   // 退会したあとは送り直せないので、送れたかどうかを画面で伝える
-  const mailed = !!r.asks.length && (await trySend(d, r.u, 'お手続きのお願い', `返金の手続きがあります。次の画面から、返金先を送ってください。\n\n${r.asks.map((x) => `${yen(x.amount)}\n${link(x.id)}`).join('\n\n')}`, 'other')) === 'sent';
-  return { asks: r.asks, mailed };
+  const mailed = !!asks.length && (await trySend(d, r.u, 'お手続きのお願い', `返金の手続きがあります。次の画面から、返金先を送ってください。\n\n${asks.map((x) => `${yen(x.amount)}\n${link(x.id)}`).join('\n\n')}`, 'other')) === 'sent';
+  return { asks, mailed };
 }
 /** 口座を書く画面。開けるのは、まだ書かれていないものだけ。本人が取りやめた分は、返金が済むまで期限をつけない。 */
 export const openRefund = (d: Deps, id: string) => one<Refund>(d, 'SELECT * FROM refunds WHERE id=? AND sent_at IS NULL AND done_at IS NULL AND (created_at>? OR payment_id IN (SELECT id FROM payments WHERE status=\'refunding\'))', id, d.now() - LIMITS.refundFormDays * DAY);
