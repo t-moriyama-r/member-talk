@@ -35,6 +35,7 @@ admin.get('/', async (c) => {
     {n.late ? <p class="flash bad">24時間を過ぎた通報が{n.late}件あります。対応できない間は、<a href="/admin/settings">新しい登録とメッセージを止めてください</a>。</p> : null}
     {signups !== '1' || messaging !== '1' ? <p class="flash">{[signups !== '1' && '新しい登録', messaging !== '1' && 'メッセージの送信'].filter(Boolean).join('と')}を止めています。<a href="/admin/settings">設定を開く</a></p> : null}
     {d.level ? <p class="flash bad">今日の使用量が上限の80%を超えたため、新しい登録と写真の追加を止めています。朝9時に再開します。</p> : null}
+    {d.fileLevel ? <p class="flash bad">画像の置き場所の使用量が上限に近いため、{d.fileLevel === 2 ? '写真と書類' : '写真'}の受け付けを止めています。朝9時に再開します。</p> : null}
     <ul class="todo">{todo.map(([h, t, v, s]) => <li><a href={h} class={v ? 'has' : ''}><b>{v}</b><span>{t}<small>{s}</small></span></a></li>)}</ul>
     <h2>いまの人数</h2><Rows rows={[['女性(年齢確認済み)', `${k.women}人`], ['男性(案内済み)', `${k.men}人`], ['男性(順番待ち)', `${k.queue}人`], ['お支払い中の男性', `${m.paying}人`], ['今月の入金', yen(m.month)]]} /></>);
 });

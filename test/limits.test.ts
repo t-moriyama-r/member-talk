@@ -35,7 +35,7 @@ test('TC-103 送れなかったお知らせは控えに残り、次の定期処�
   k.over.mailer = { send: async () => { throw new Error('down'); } }; for (const p of [g, f]) await notifyMail(k.deps(), (await userById(k.deps(), p.id))!, '大切なお知らせ', 'ないしょの本文');
   assert.equal(k.q('SELECT * FROM outbox').length, 2); assert.ok(!JSON.stringify(k.q('SELECT * FROM outbox')).includes('ないしょ'));
   k.over.mailer = send; k.mails.length = 0; for (let i = 0; i < 5; i++) { await housekeeping(k.deps()); k.tick(600000); }
-  assert.deepEqual(k.mails.filter((m) => m.subject === '大切なお知らせ').map((m) => [m.to, m.text]), [[f.email, 'ないしょの本文']]); assert.equal(k.q('SELECT * FROM outbox').length, 0);
+  assert.deepEqual(k.mails.filter((m) => m.subject === '大切なお知らせ').map((m) => [m.to, m.text]), [[f.email, 'ないしょの本文']]); k.tick(3 * k.DAY); await housekeeping(k.deps()); assert.equal(k.q('SELECT * FROM outbox').length, 0);
 });
 test('TC-104 会員ごとの上限: 使いすぎた人だけが止まり、ほかの人は使える。止まっても退会とログアウトはできる', async () => {
   const k = await kit(), a = await k.person('f'), b = await k.person('f'), q = new MemberBudget({ read: 1000, written: 100 }), db = k.deps().db;
@@ -63,4 +63,44 @@ test('TC-106 画像の置き場所: 使った回数を数える。80%で写真�
 test('TC-107 使用量: 少しずつでも30秒ごとに書く。書けなかった分は失わない', async () => {
   const k = await kit(), b = new Budget(), db = k.deps().db, t = k.clock.t; b.add(5, 0); await b.flush(db, t); b.add(5, 0); await b.flush(db, t + 1000); assert.equal(k.q('SELECT read FROM usage')[0].read, 5); await b.flush(db, t + 31000); assert.equal(k.q('SELECT read FROM usage')[0].read, 10);
   b.add(7, 0); await assert.rejects(b.flush({ prepare: () => ({ bind: () => ({ run: async () => { throw new Error('x'); } }) }) } as any, t + 62000)); await b.flush(db, t + 63000, true); assert.equal(k.q('SELECT read FROM usage')[0].read, 17);
+});
+test('TC-108 会員かどうかが、待ち時間と応答の番号から分からない(枠が埋まった日も、送信会社が止まった日も)', async () => {
+  const k = await kit(), f = await k.person('f'), late: Promise<unknown>[] = []; k.tick(k.DAY); for (let i = 0; i < 60; i++) await takeMail(k.deps(), 'fresh');
+  let done = 0; k.over.later = (p) => { late.push(p); }; k.over.mailer = { send: async () => { await new Promise((r) => setTimeout(r, 30)); done++; throw new Error('down'); } };
+  const at = (email: string, i: number) => { const b = new FormData(); b.set('email', email); return k.app.request('https://app.test/login', { method: 'POST', body: b, headers: { 'cf-connecting-ip': `198.51.100.${i}` } }); };
+  const a = await at(f.email, 1); assert.equal(done, 0, '送り終わるのを待たずに応答する'); const b = await at('none@x.test', 2); await Promise.all(late); assert.equal(done, 1);
+  const same = async (r: Response, e: string) => (await r.text()).replace(/name="ticket" value="[^"]+"/, '').replaceAll(e, 'X'); assert.equal(a.status, 200); assert.equal(b.status, 200); assert.equal(await same(a, f.email), await same(b, 'none@x.test'));
+});
+test('TC-109 メールの枠: どの順に使っても合計は1日95通まで。お知らせが多い日も、新しい登録の分が残る', async () => {
+  for (const order of [['member', 'other', 'news', 'fresh', 'again'], ['other', 'news', 'fresh', 'member'], ['again', 'fresh', 'member', 'other']] as const) {
+    const k = await kit(), n: Record<string, number> = {}; for (const o of order) for (let i = 0; i < 120; i++) if (await takeMail(k.deps(), o)) n[o] = (n[o] ?? 0) + 1;
+    assert.equal(Object.values(n).reduce((a, b) => a + b, 0), LIMITS.mailsPerDay, order.join()); if (order[0] === 'other') assert.equal(n.fresh, LIMITS.newCodesKept);
+  }
+});
+test('TC-110 ほかの人が頼み続けても、前にログインした端末からは入れる。ほかの会員の1通目も残る', async () => {
+  const k = await kit(), people = []; for (let i = 0; i < 7; i++) people.push(await k.person('f')); k.tick(k.DAY); k.mails.length = 0; let mark: string | undefined; k.over.session = { ...k.deps().session, known: () => mark };
+  let ip = 0; const at = (email: string) => { const b = new FormData(); b.set('email', email); return k.app.request('https://app.test/login', { method: 'POST', body: b, headers: { 'cf-connecting-ip': `198.51.100.${++ip}` } }); };
+  for (let i = 0; i < 60; i++) { await takeMail(k.deps(), 'fresh'); await takeMail(k.deps(), 'other'); } for (const p of people.slice(0, 6)) for (let i = 0; i < 14; i++) await at(p.email);
+  assert.equal((await at(people[0]!.email)).status, 429); mark = await k.keys.hash('device', await k.keys.hash('email', people[0]!.email)); assert.equal((await at(people[0]!.email)).status, 200); assert.equal(k.mails.at(-1)!.to, people[0]!.email);
+  assert.equal((await at(people[1]!.email)).status, 429, 'ほかの人の印では通らない'); mark = undefined; await at(people[6]!.email); assert.equal(k.mails.at(-1)!.to, people[6]!.email);
+});
+test('TC-111 新着のお知らせ: 届かない人が1人いても、ほかの人には届く。手続きのお知らせは、送信会社が半日止まっても失われない', async () => {
+  const k = await kit(), w = [await k.person('f'), await k.person('f'), await k.person('f')], m = await k.person('m'); for (const f of w) await m.req(`/u/${f.id}/like`, {}); k.tick(k.DAY); k.mails.length = 0;
+  k.over.mailer = { send: async (x) => { if (x.to === w[0]!.email) throw new Error('x'); k.mails.push(x); } }; for (let i = 0; i < 3; i++) { await housekeeping(k.deps()); k.tick(600000); } assert.deepEqual(k.mails.map((x) => x.to).sort(), [w[1]!.email, w[2]!.email].sort());
+  k.over.mailer = { send: async () => { throw new Error('down'); } }; await notifyMail(k.deps(), (await userById(k.deps(), m.id))!, '大切なお知らせ', 'a'); for (let i = 0; i < 72; i++) { await housekeeping(k.deps()); k.tick(600000); }
+  k.over.mailer = { send: async (x) => { k.mails.push(x); } }; for (let i = 0; i < 144; i++) { await housekeeping(k.deps()); k.tick(600000); } assert.equal(k.mails.filter((x) => x.subject === '大切なお知らせ').length, 1);
+});
+test('TC-112 知らせる途中で失敗しても、済んだ手続きは済んだままにする。退会は、照合用の値がどんな形でもできる', async () => {
+  const k = await kit(), m = await k.person('m'); await m.req('/me/pay', {}); const id = k.q('SELECT id FROM payments')[0].id, db = k.deps().db;
+  k.over.db = { prepare: (q: string) => { if (/mail_days/.test(q)) throw new Error('D1'); return db.prepare(q); }, batch: (l: any) => db.batch(l) } as any; assert.equal((await k.adm(`/admin/payments/${id}/confirm`, { amount: '10000', day: '2027-02-10' })).status, 303); assert.equal(k.q("SELECT * FROM audit_log WHERE action LIKE '入金%'").length, 1);
+  delete k.over.db; const odd = '_'.repeat(43); k.e.db.prepare('UPDATE users SET email_hash=? WHERE id=?').run(odd, m.id); k.e.db.prepare('INSERT INTO rate_limits VALUES (?,1,9e15)').run('mail:ip:' + odd); await m.req('/me/leave', { sure: '1' }); assert.equal(m.row(), undefined); assert.ok(!JSON.stringify(k.q('SELECT k FROM rate_limits')).includes(odd));
+});
+test('TC-113 公開版の入口で、会員ごとの上限、画像の置き場所の数え方、置き場所の上限が効いている', async () => {
+  const k = await kit(), { default: w } = await import('../src/worker.ts'), { Keys } = await import('../src/crypto.ts'), db = k.deps().db, wait: Promise<unknown>[] = [], day = new Date().toISOString().slice(0, 10);
+  const env = { DB: db, FILES: { put: async () => {}, get: async () => null, delete: async () => {} }, ...readyEnv } as any, keys = await Keys.from(readyEnv.APP_SECRET), a = await k.person('f'), b = await k.person('f');
+  for (const p of [a, b]) k.e.db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(await keys.hash('session', 'tok-' + p.id), p.id, Date.now() + 1e9);
+  const go = (p: typeof a, path: string, body?: FormData) => w.fetch!(new Request('https://app.test' + path, { headers: { cookie: '__Host-s=tok-' + p.id, 'cf-connecting-ip': '203.0.113.9', 'sec-fetch-site': 'same-origin' }, ...(body && { method: 'POST', body }) }) as any, env, { waitUntil: (x: any) => wait.push(x) } as any) as Promise<Response>;
+  k.e.db.prepare('INSERT INTO member_usage VALUES (?,?,?,0)').run(a.id, day, LIMITS.memberRowsPerDay.read - 1); assert.equal((await go(a, '/search')).status, 200); assert.equal((await go(a, '/search')).status, 429); assert.equal((await go(b, '/search')).status, 200);
+  const photo = () => { const f = new FormData(); f.set('level', '3'); f.set('clear', jpeg()); f.set('blur', jpeg()); return f; }; assert.equal((await go(b, '/me/photo', photo())).status, 200); await Promise.all(wait); assert.equal(k.q('SELECT f_put FROM usage')[0].f_put, 1);
+  assert.ok(LIMITS.memberRowsPerDay.read * 20 <= 4_500_000 && LIMITS.memberRowsPerDay.written * 20 <= 90_000, '20人が使い切っても、全体は止まらない');
 });

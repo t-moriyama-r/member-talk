@@ -38,7 +38,7 @@ export async function housekeeping(d: Deps): Promise<void> {
     d.db.prepare('DELETE FROM banned WHERE until<=?').bind(now),
     d.db.prepare("DELETE FROM reports WHERE (status='closed' AND closed_at<?1) OR created_at<?2").bind(now - LIMITS.evidenceDays * DAY, now - LIMITS.openReportDays * DAY),
     d.db.prepare('DELETE FROM matches WHERE ended_at<?').bind(now - LIMITS.endedTalkDays * DAY),
-    d.db.prepare('DELETE FROM outbox WHERE at<? OR tries>=3').bind(now - 3 * DAY),
+    d.db.prepare('DELETE FROM outbox WHERE at<?').bind(now - 3 * DAY),
     d.db.prepare('DELETE FROM usage WHERE day<?').bind(jstDay(now - 60 * DAY)),
     d.db.prepare('DELETE FROM mail_days WHERE day<?').bind(jstDay(now - 60 * DAY)),
     d.db.prepare('DELETE FROM member_usage WHERE day<?').bind(jstDay(now - 2 * DAY)),
@@ -47,12 +47,13 @@ export async function housekeeping(d: Deps): Promise<void> {
 
   let budget: number = LIMITS.mailsPerRun;
   // 送れなかったお知らせを送り直す
-  const late = await all<{ id: string; user_id: string; email_enc: string; subject: string; body_enc: string }>(d, 'SELECT o.*, u.email_enc FROM outbox o JOIN users u ON u.id=o.user_id ORDER BY o.at LIMIT ?', budget);
+  const late = await all<{ id: string; user_id: string; email_enc: string; subject: string; body_enc: string }>(d, 'SELECT o.*, u.email_enc FROM outbox o JOIN users u ON u.id=o.user_id WHERE o.next_at<=? ORDER BY o.next_at LIMIT ?', now, budget);
   for (const o of late) {
     const r = await trySend(d, { id: o.user_id, email_enc: o.email_enc }, o.subject, await d.keys.open('outbox:' + o.id, o.body_enc), 'other');
     if (r === 'full') break;
-    // 届かないアドレスが1つあっても、ほかの人の分を止めない。3回失敗したらあきらめる
-    await run(d, r === 'sent' ? 'DELETE FROM outbox WHERE id=?' : 'UPDATE outbox SET tries=tries+1 WHERE id=?', o.id);
+    // 届かないアドレスが1つあっても、ほかの人の分を止めない。間をあけて送り直し、3日でやめる
+    if (r === 'sent') await run(d, 'DELETE FROM outbox WHERE id=?', o.id);
+    else await run(d, 'UPDATE outbox SET tries=tries+1, next_at=?2+1800000*(1<<MIN(tries,5)) WHERE id=?1', o.id, now);
     budget--;
   }
   // 利用期限の案内(7日前と当日)。続きを申し込み済みの人には送らない
@@ -82,7 +83,7 @@ export async function housekeeping(d: Deps): Promise<void> {
           AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_id=x.id) OR (b.from_id=x.id AND b.to_id=u.id))))
     LIMIT ?2`, today, budget);
   for (const u of people) {
-    if (!(await notifyMail(d, u, 'お知らせがあります', undefined, 'news'))) break; // 枠が足りなければ、次の回か次の日に送る
+    if ((await notifyMail(d, u, 'お知らせがあります', undefined, 'news')) === 'full') break; // 枠が足りなければ、次の日に送る。届かない人は今日の分を終えたことにし、ほかの人を待たせない
     await run(d, 'UPDATE users SET notified_day=? WHERE id=?', today, u.id);
   }
 }

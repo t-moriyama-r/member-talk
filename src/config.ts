@@ -39,7 +39,9 @@ export const LIMITS = {
   // メールは1日100通までの無料枠を、用途ごとに分けて使う(仮)。会員のログインの分は、ほかの用途に使わせない
   mailsPerDay: 95,
   mailsForMembers: 50,   // 会員の確認コードのためにとっておく数
+  againPerDay: 20,       // そのうち、初めて見る端末から、その日の2通目以降を頼まれた分
   newCodesPerDay: 30,    // 新しく登録する人への確認コード
+  newCodesKept: 10,      // お知らせが多い日でも、新しく登録する人のために残す数
   newsPerDay: 15,        // 新着のお知らせ
   // 会員1人が1日に使えるデータベースの行数(仮)。全体の枠を1人で使い切れないようにする
   memberRowsPerDay: { read: 150_000, written: 3_000 },

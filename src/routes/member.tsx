@@ -39,7 +39,7 @@ member.use('*', async (c, next) => {
   // 1人の使いすぎで、全員のサービスが止まらないようにする。退会とログアウトは、上限のあとでもできる
   if (d.quota && !/^\/(logout|me\/leave)$/.test(path) && (await d.quota.over(u.id)))
     return c.html(<Page config={d.config}><Head title="今日はここまで" /><main class="pad"><Empty title="今日の利用の上限に達しました"><p>朝9時を過ぎると、また使えます。</p><p><a class="sub" href="/me/leave">退会する</a></p></Empty></main></Page>, 429);
-  try { await next(); } finally { await d.quota?.done(u.id); }
+  try { await next(); } finally { await d.quota?.done(u.id).catch(() => console.error('usage not written')); }
 });
 
 const cfg = (c: C) => c.get('deps').config;
@@ -475,6 +475,6 @@ member.post('/me/leave', async (c) => {
   if (!(await c.req.parseBody()).sure) return back(c, '/me/leave');
   if (c.get('user').status === 'suspended') await S.ban(d, c.get('user').email_hash); // 停止を、退会と登録し直しで逃れさせない
   await S.deleteUser(d, c.get('user').id);
-  d.session.clear(c);
+  d.session.clear(c); d.session.remember?.(c, null);
   return c.html(<Page config={cfg(c)}><Head title="退会しました" /><main class="pad"><Empty title="退会の手続きが終わりました"><p>プロフィール、写真、メッセージ、メールアドレスを消しました。ご利用ありがとうございました。</p></Empty></main></Page>);
 });

@@ -9,7 +9,7 @@ class Stmt {
     const max = numbered ? Math.max(...[...this.sql.matchAll(/\?(\d+)/g)].map((m) => Number(m[1]))) : (this.sql.match(/\?/g) ?? []).length;
     if (max !== this.params.length) throw new Error(`値の数が合いません(${max} と ${this.params.length}): ${this.sql.slice(0, 90)}`);
     const r = this.e.exec(this.sql, this.params);
-    return { success: true as const, results: r.rows, meta: { changes: r.changes, rows_read: 0, rows_written: 0 } as any };
+    return { success: true as const, results: r.rows, meta: { changes: r.changes, rows_read: r.rows.length, rows_written: r.changes } as any };
   }
   async all() { return this.runSync(); }
   async run() { return this.runSync(); }

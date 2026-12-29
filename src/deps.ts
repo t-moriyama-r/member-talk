@@ -16,6 +16,9 @@ export interface SessionTransport {
   read(c: Context): string | undefined;
   write(c: Context, token: string, maxAgeSec: number): void;
   clear(c: Context): void;
+  /** 前にログインした端末の印。だれの端末かは、印からは読めない */
+  remember?(c: Context, mark: string | null): void;
+  known?(c: Context): string | undefined;
 }
 
 /** 決済の差し替え口。今は銀行振込だけ。カードを足すときは start で決済ページのURLを返す。 */
@@ -36,6 +39,8 @@ export interface Deps {
   /** 管理者なら記録に残す名前、違えば null */
   admin(c: Context): Promise<string | null>;
   now(): number;
+  /** 応答を返したあとに続ける仕事。無ければ、その場で終わるまで待つ */
+  later?(work: Promise<unknown>): void;
   /** ログイン画面を操作しているのが人かを確かめる。公開版では必ず入る。手元と試作版では省く */
   human?(token: string, ip: string | undefined, host: string): Promise<boolean>;
   /** 公開前に足りないもの。管理画面に出す */
