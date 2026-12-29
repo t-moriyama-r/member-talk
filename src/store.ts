@@ -29,13 +29,14 @@ export async function rateLimit(d: Deps, key: string, max: number, windowMs: num
 
 // ---- ログイン ----
 // メールは1日の数に限りがある。会員がログインするための分をとっておき、残りをほかの用途で分ける
-export type MailKind = 'member' | 'fresh' | 'news' | 'other' | 'owner';
-const REST = LIMITS.mailsPerDay - LIMITS.mailsForMembers;
+export type MailKind = 'member' | 'again' | 'fresh' | 'news' | 'other' | 'owner';
+const REST = LIMITS.mailsPerDay - LIMITS.mailsForMembers, ALL = `member+again+fresh+news+other<${LIMITS.mailsPerDay}`, INFO = `news+other<${REST - LIMITS.newCodesKept} AND fresh+news+other<${REST} AND ${ALL}`;
 const MAIL_ROOM: Record<MailKind, string> = {
-  member: `member+fresh+news+other<${LIMITS.mailsPerDay}`,
-  fresh: `fresh<${LIMITS.newCodesPerDay} AND fresh+news+other<${REST}`,
-  news: `news<${LIMITS.newsPerDay} AND fresh+news+other<${REST}`,
-  other: `fresh+news+other<${REST}`,
+  member: ALL,
+  again: `again<${LIMITS.againPerDay} AND ${ALL}`, // 同じ人への依頼がくり返されても、ほかの会員の1通目を残す
+  fresh: `fresh<${LIMITS.newCodesPerDay} AND fresh+news+other<${REST} AND ${ALL}`,
+  news: `news<${LIMITS.newsPerDay} AND ${INFO}`,
+  other: INFO,
   owner: 'owner<5', // 運営への知らせ。上の数とは別に5通まで
 };
 /** 1通分の枠を取る。取れなければ送らない。 */
@@ -50,21 +51,26 @@ export async function takeMail(d: Deps, kind: MailKind): Promise<boolean> {
 
 /**
  * 返す値は、コードを頼んだ画面の印。コードは画面ごとに別に持つので、ほかの人が同じアドレスで頼んでも、本人に届いたコードは使える。
- * 枠が足りずに送れなかったときも、応答は変えない(会員かどうかを調べる手がかりにしない)。
+ * 送るのは応答を返したあと。枠が足りないとき、送るのに失敗したときも、応答とかかる時間は変えない(会員かどうかを調べる手がかりにしない)。
+ * mine は、前にそのアドレスでログインした端末からの依頼かどうか。
  */
-export async function issueCode(d: Deps, email: string): Promise<string> {
+export async function issueCode(d: Deps, email: string, mine = false): Promise<{ ticket: string; send: () => Promise<void> }> {
   const h = await d.keys.hash('email', email);
   const code = randomDigits(6), ticket = randomId(), th = await d.keys.hash('ticket', ticket);
   // 会員の枠を使えるのは、年齢確認を終えた人だけ。登録だけをくり返して会員の枠を減らすことはできない
   const known = await one(d, "SELECT 1 FROM users WHERE email_hash=? AND age_status='approved'", h);
   await run(d, 'INSERT INTO login_codes (ticket_hash,email_hash,code_hash,expires_at,sent_at) VALUES (?,?,?,?,?)',
     th, h, await d.keys.hash('code', th + code), d.now() + LIMITS.codeMinutes * 60000, d.now());
-  if (!(await takeMail(d, known ? 'member' : 'fresh'))) { console.error('mail quota: code not sent'); return ticket; }
-  await d.mailer.send({
+  const first = await rateLimit(d, `first:${new Date(d.now()).toISOString().slice(0, 10)}:${h}`, 1, DAY);
+  const room = await takeMail(d, !known ? 'fresh' : mine || first ? 'member' : 'again');
+  const send = async () => {
+    if (!room) return console.error('mail quota: code not sent');
+    try { await d.mailer.send({
     to: email, subject: '確認コードのお知らせ',
     text: `確認コード: ${code}\n\n${LIMITS.codeMinutes}分以内に、開いている画面へ入力してください。\n心当たりがない場合は、このメールを消してください。`,
-  });
-  return ticket;
+    }); } catch { console.error('login mail failed'); }
+  };
+  return { ticket, send };
 }
 export type LoginResult = { ok: true; user: User } | { ok: false; reason: string };
 export async function verifyCode(d: Deps, email: string, code: string, ticket: string): Promise<LoginResult> {
@@ -224,11 +230,13 @@ export async function admitMen(d: Deps, n: number): Promise<number> {
 
 // ---- メール(用途が分かる言葉を入れない) ----
 const NEWS = '新しいお知らせがあります。ログインしてご確認ください。';
-/** 送れたら true。送れなかったものは控えに入れ、定期処理で送り直す(新着のお知らせだけは、次の日にまた作るので控えない)。 */
-export async function notifyMail(d: Deps, u: { id: string; email_enc: string }, subject: string, body = NEWS, kind: 'news' | 'other' = 'other'): Promise<boolean> {
-  const sent = (await trySend(d, u, subject, body, kind)) === 'sent';
-  if (!sent && kind === 'other') { const id = randomId(); await run(d, 'INSERT INTO outbox (id,user_id,subject,body_enc,at) SELECT ?1,id,?3,?4,?5 FROM users WHERE id=?2', id, u.id, subject, await d.keys.seal('outbox:' + id, body), d.now()); }
-  return sent;
+/** 送れなかったものは控えに入れ、定期処理で送り直す(新着のお知らせだけは、次の日にまた作るので控えない)。 */
+export async function notifyMail(d: Deps, u: { id: string; email_enc: string }, subject: string, body = NEWS, kind: 'news' | 'other' = 'other'): Promise<'sent' | 'full' | 'failed'> {
+  try { // 知らせる途中の失敗で、済んだ手続きをやり直させない
+    const r = await trySend(d, u, subject, body, kind);
+    if (r !== 'sent' && kind === 'other') { const id = randomId(); await run(d, 'INSERT INTO outbox (id,user_id,subject,body_enc,next_at,at) SELECT ?1,id,?3,?4,?5,?5 FROM users WHERE id=?2', id, u.id, subject, await d.keys.seal('outbox:' + id, body), d.now()); }
+    return r;
+  } catch { console.error('notice not recorded'); return 'failed'; }
 }
 export async function trySend(d: Deps, u: { id: string; email_enc: string }, subject: string, body: string, kind: 'news' | 'other'): Promise<'sent' | 'full' | 'failed'> {
   if (!(await takeMail(d, kind))) return 'full';
@@ -277,7 +285,7 @@ export async function deleteUser(d: Deps, id: string): Promise<void> {
     d.db.prepare("UPDATE payments SET status='cancelled' WHERE user_id=? AND status='waiting'").bind(id),
     d.db.prepare('DELETE FROM login_codes WHERE email_hash=(SELECT email_hash FROM users WHERE id=?)').bind(id),
     // 回数の記録は、最後の「:」のあとに会員の番号かアドレスの照合用の値が付く
-    d.db.prepare("DELETE FROM rate_limits WHERE k LIKE '%:'||?1 ESCAPE '\\' OR k LIKE '%:'||(SELECT replace(email_hash,'_','\\_') FROM users WHERE id=?2) ESCAPE '\\'").bind(id.replaceAll('_', '\\_'), id),
+    d.db.prepare("DELETE FROM rate_limits WHERE substr(k,-1-length(?1))=':'||?1 OR substr(k,-44)=':'||(SELECT email_hash FROM users WHERE id=?1)").bind(id),
     d.db.prepare('DELETE FROM users WHERE id=?').bind(id), // ほかの表は外部キーで一緒に消える
   ]);
 }

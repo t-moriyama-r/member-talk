@@ -107,12 +107,17 @@ export class MemberBudget {
 }
 
 /** 段階が上がったら、運営に1日1回だけ知らせる。 */
-export async function alertOwner(d: Deps, level: Level, to: string | undefined): Promise<void> {
-  if (!level || !to) return;
+export async function alertOwner(d: Deps, to: string | undefined): Promise<void> {
   const day = utcDay(d.now());
-  const r = await d.db.prepare('UPDATE usage SET alerted=?1 WHERE day=?2 AND alerted<?1').bind(level, day).run();
-  if (!r.meta.changes || !(await takeMail(d, 'owner'))) return;
-  try { await d.mailer.send({ to, subject: '使用量のお知らせ', text: level === 2 ? '今日の使用量が上限の95%を超えたため、全体を止めました。朝9時に再開します。' : '今日の使用量が上限の80%を超えたため、新しい登録と写真の追加を止めました。' }); } catch { console.error('mail failed'); }
+  const tell = async (col: 'alerted' | 'f_alerted', level: Level, text: string) => {
+    if (!level || !to) return;
+    const r = await d.db.prepare(`UPDATE usage SET ${col}=?1 WHERE day=?2 AND ${col}<?1`).bind(level, day).run();
+    if (!r.meta.changes || !(await takeMail(d, 'owner'))) return;
+    try { await d.mailer.send({ to, subject: '使用量のお知らせ', text }); } catch { console.error('mail failed'); }
+  };
+  await tell('alerted', d.level, d.level === 2 ? '今日の使用量が上限の95%を超えたため、全体を止めました。朝9時に再開します。' : '今日の使用量が上限の80%を超えたため、新しい登録と写真の追加を止めました。');
+  const f = d.fileLevel ?? 0;
+  await tell('f_alerted', f, f === 2 ? '画像の置き場所の使用量が上限の95%を超えたため、写真と書類の受け付けを止めました。朝9時に再開します。' : '画像の置き場所の使用量が上限の80%を超えたため、写真の受け付けを止めました。');
 }
 
 /** 1分あたりの回数を超えて開いたら断る。DBを使わず、その場の記憶だけで数える(正確な上限はCloudflareのレート制限で補う)。 */
