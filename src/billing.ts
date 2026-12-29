@@ -86,16 +86,25 @@ async function replan(d: Deps, userId: string, from: number, drop: string | null
 export const DUE = 'ご利用期限のお知らせ';
 
 /** 利用を止める。 */
-export const suspend = (d: Deps, userId: string) => run(d, "UPDATE users SET status='suspended', suspended_at=? WHERE id=? AND status='active'", d.now(), userId);
+export const suspend = (d: Deps, userId: string) => run(d, "UPDATE users SET status='suspended', suspended_at=COALESCE(suspended_at,?) WHERE id=? AND status='active'", d.now(), userId);
 /** 再開する。違反がなかったときは、止めていた日数を期間に足す。 */
 export async function resume(d: Deps, u: User, clean: boolean): Promise<boolean> {
   if (u.status !== 'suspended') return false;
   const plan = clean && u.suspended_at ? await replan(d, u.id, u.suspended_at, null, d.now()) : [];
-  await d.db.batch([...plan, d.db.prepare("UPDATE users SET status='active', suspended_at=NULL WHERE id=? AND status='suspended'").bind(u.id)]);
+  await d.db.batch([...plan, d.db.prepare("UPDATE users SET status='active', suspended_at=CASE WHEN age_status IN ('approved') THEN NULL WHEN paid_until IS NOT NULL THEN ?2 END WHERE id=?1 AND status='suspended'").bind(u.id, d.now())]); // 書類の出し直しが残っていれば、続けて数える
   const v = await userById(d, u.id);
   await notifyMail(d, u, 'お手続きが終わりました', `確認が終わり、また使えるようになりました。ご不便をおかけしました。${plan.length && v?.paid_until ? `\n止めていた日数を足し、ご利用期限は${jstDay(v.paid_until).replaceAll('-', '/')}になりました。` : ''}`);
   return true;
 }
+
+/** 書類をもう一度出してもらう。確認が終わるまで、ほかの会員に見えず、使えない。その日数は、確認が終わったときに期間に足す。 */
+export async function recheck(d: Deps, u: User): Promise<boolean> {
+  if (!(await run(d, "UPDATE users SET age_status='none', suspended_at=COALESCE(suspended_at,?) WHERE id=? AND age_status='approved' AND status<>'left'", d.now(), u.id))) return false;
+  await notifyMail(d, u, 'お手続きのお願い'); return true;
+}
+/** 出し直しの確認が終わったときに、使えなかった日数を足す SQL。 */
+export const giveBack = async (d: Deps, u: { id: string; status: string; suspended_at: number | null }) =>
+  u.status === 'active' && u.suspended_at ? [...(await replan(d, u.id, u.suspended_at, null, d.now())), d.db.prepare('UPDATE users SET suspended_at=NULL WHERE id=?').bind(u.id)] : [];
 
 // ---- 返金と、合わない入金 ----
 export interface Receipt { id: string; day: string; amount: number; member_no: string | null; memo: string; status: 'open' | 'used' | 'refunded'; payment_id: string | null; refund_amount: number | null; created_at: number }

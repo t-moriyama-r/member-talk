@@ -30,6 +30,7 @@ async function build(e: Env, later?: Deps['later']): Promise<Deps> {
     db, level: await budget.level(e.DB, Date.now()), fileLevel: await budget.fileLevel(e.DB, Date.now()), files: meterFiles(kvFiles(e.FILES), budget.addFiles), keys: await (keys ??= Keys.from(e.APP_SECRET ?? '')), config: cf, session: cookieSession, payment: bankTransfer,
     mailer: resendMailer(e.RESEND_API_KEY, e.MAIL_FROM, cf.mailFromName), now: () => Date.now(), ...(later && { later }),
     admin: (c) => owner(e, c.req.raw), human: turnstile(e.TURNSTILE_SECRET), missing: missingSettings(e, cf), open: isOpen(e, cf),
+    owner: e.ALERT_MAIL,
     quota: { over: (id) => members.over(db, id, Date.now()), done: (id) => members.add(e.DB, id, mine, Date.now()) },
   };
 }
@@ -55,7 +56,7 @@ export default {
   scheduled: async (_e, env) => {
     const d = await build(env);
     if (d.level < 2) await housekeeping(d);
-    await alertOwner(d, env.ALERT_MAIL);
+    await alertOwner(d);
     await budget.flush(env.DB, Date.now(), true);
   },
 } satisfies ExportedHandler<Env>;
