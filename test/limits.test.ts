@@ -43,7 +43,7 @@ test('TC-104 会員ごとの上限: 使いすぎた人だけが止まり、ほ�
   let ok = 0; for (let i = 0; i < 20; i++) if ((await a.req('/search')).status === 200) ok++; assert.equal(ok, 10); assert.equal((await b.req('/search')).status, 200);
   const q2 = new MemberBudget({ read: 1000, written: 100 }); assert.equal(await q2.over(db, a.id, k.clock.t), true, '別の場所で動いていても、書いた分は効く'); assert.equal(await q2.over(db, b.id, k.clock.t), false);
   k.tick(k.DAY); assert.equal((await a.req('/search')).status, 200); cost = { read: 0, written: 200 }; await a.req('/search'); assert.equal((await a.req('/search')).status, 429);
-  assert.equal((await a.req('/me/leave')).status, 200); await a.req('/me/leave', { sure: '1' }); assert.equal(k.q('SELECT * FROM member_usage WHERE user_id=?', a.id).length, 0);
+  assert.equal((await a.req('/me/leave')).status, 200); await a.req('/me/leave', { sure: '1' }); assert.equal(a.row().status, 'left'); assert.equal(k.q('SELECT * FROM member_usage WHERE user_id=?', a.id).length, 0);
 });
 test('TC-105 操作の回数: Cookieの中身を変え続けても、同じ回線の上限で止まる。管理画面は続けて審査できる', async () => {
   const b = new Burst(); let n = 0; for (let i = 0; i < 1000; i++) if (b.ok('ip:1', 1000, 600) && b.ok(`1:${i}`, 1000)) n++; assert.equal(n, 600);
@@ -58,7 +58,7 @@ test('TC-106 画像の置き場所: 使った回数を数える。80%で写真�
   const k = await kit(), b = new Budget(), db = k.deps().db, files = meterFiles(k.files, b.addFiles); await files.put('a', new Uint8Array(1)); await files.get('a'); await files.delete(['a', 'b']); await b.flush(db, k.clock.t);
   const u = k.q('SELECT * FROM usage')[0]; assert.deepEqual([u.f_put, u.f_read, u.f_del], [1, 1, 2]);
   const f = await k.person('f'), g = await k.person('f', { upto: 'profile' }); k.over.fileLevel = 1; assert.equal((await f.req('/me/photo', { level: '3', clear: jpeg(), blur: jpeg() })).status, 503); assert.equal((await f.req('/search')).status, 200);
-  await g.req('/start/profile', { nickname: 'g', area: '23区 西部', style: 'まずはメッセージから' }); const send = () => g.req('/start/age', { doc_type: 'パスポート', covered: '1', image: jpeg() }); k.over.fileLevel = 2; assert.equal((await send()).status, 503); k.over.fileLevel = 1; assert.equal((await send()).status, 200);
+  await g.req('/start/profile', { nickname: 'g', area: '23区 西部', style: 'まずはメッセージから' }); await g.req('/start/privacy', {}); const send = () => g.req('/start/age', { doc_type: 'パスポート', covered: '1', image: jpeg() }); k.over.fileLevel = 2; assert.equal((await send()).status, 503); k.over.fileLevel = 1; assert.equal((await send()).status, 200);
 });
 test('TC-107 使用量: 少しずつでも30秒ごとに書く。書けなかった分は失わない', async () => {
   const k = await kit(), b = new Budget(), db = k.deps().db, t = k.clock.t; b.add(5, 0); await b.flush(db, t); b.add(5, 0); await b.flush(db, t + 1000); assert.equal(k.q('SELECT read FROM usage')[0].read, 5); await b.flush(db, t + 31000); assert.equal(k.q('SELECT read FROM usage')[0].read, 10);
@@ -93,7 +93,7 @@ test('TC-111 新着のお知らせ: 届かない人が1人いても、ほかの�
 test('TC-112 知らせる途中で失敗しても、済んだ手続きは済んだままにする。退会は、照合用の値がどんな形でもできる', async () => {
   const k = await kit(), m = await k.person('m'); await m.req('/me/pay', {}); const id = k.q('SELECT id FROM payments')[0].id, db = k.deps().db;
   k.over.db = { prepare: (q: string) => { if (/mail_days/.test(q)) throw new Error('D1'); return db.prepare(q); }, batch: (l: any) => db.batch(l) } as any; assert.equal((await k.adm(`/admin/payments/${id}/confirm`, { amount: '10000', day: '2027-02-10' })).status, 303); assert.equal(k.q("SELECT * FROM audit_log WHERE action LIKE '入金%'").length, 1);
-  delete k.over.db; const odd = '_'.repeat(43); k.e.db.prepare('UPDATE users SET email_hash=? WHERE id=?').run(odd, m.id); k.e.db.prepare('INSERT INTO rate_limits VALUES (?,1,9e15)').run('mail:ip:' + odd); await m.req('/me/leave', { sure: '1' }); assert.equal(m.row(), undefined); assert.ok(!JSON.stringify(k.q('SELECT k FROM rate_limits')).includes(odd));
+  delete k.over.db; const odd = '_'.repeat(43); k.e.db.prepare('UPDATE users SET email_hash=? WHERE id=?').run(odd, m.id); k.e.db.prepare('INSERT INTO rate_limits VALUES (?,1,9e15)').run('mail:ip:' + odd); await m.req('/me/leave', { sure: '1' }); assert.equal(m.row().status, 'left'); assert.ok(!JSON.stringify(k.q('SELECT k FROM rate_limits')).includes(odd));
 });
 test('TC-113 公開版の入口で、会員ごとの上限、画像の置き場所の数え方、置き場所の上限が効いている', async () => {
   const k = await kit(), { default: w } = await import('../src/worker.ts'), { Keys } = await import('../src/crypto.ts'), db = k.deps().db, wait: Promise<unknown>[] = [], day = new Date().toISOString().slice(0, 10);

@@ -1,7 +1,7 @@
 import { DAY } from '../src/config.ts';
 import { b64, randomId, unb64 } from '../src/crypto.ts';
 import type { Deps } from '../src/deps.ts';
-import { like, run, sendMessage, startSession, userById, visibleCard } from '../src/store.ts';
+import { evidence, like, run, sendMessage, startSession, userById, visibleCard } from '../src/store.ts';
 import { jstDay } from '../src/util.ts';
 
 // 架空の人物だけを入れる。demo/ の外からは読み込まない(scripts/check-release.mjs が確かめる)。
@@ -29,15 +29,15 @@ const M: P[] = [
   ['しんじ', 1986, 1, ['運動', '雑談'], 1, ['週末の昼'], '週末は自転車に乗っています。', 'hill', 1],
 ];
 
-export interface Seeded { tokens: Record<'misaki' | 'kenji' | 's_basic' | 's_profile' | 's_age' | 's_status' | 's_wait', string>; match: string; ids: Record<string, string> }
+export interface Seeded { tokens: Record<'misaki' | 'kenji' | 's_basic' | 's_profile' | 's_privacy' | 's_age' | 's_status' | 's_wait', string>; match: string; ids: Record<string, string> }
 export async function seed(d: Deps, pics: Pics): Promise<Seeded> {
   const now = d.now(), ids: Record<string, string> = {};
   let no = 48210000;
   const add = async (key: string, g: 'f' | 'm' | null, p: P | null, age: 'none' | 'pending' | 'approved', admitted: boolean, daysAgo = 12) => {
     const id = randomId(), email = `${key}@example.com`; ids[key] = id; no += 137;
-    await run(d, `INSERT INTO users (id,member_no,email_hash,email_enc,gender,birth_year,age_status,age_checked_day,queued_at,admitted_at,seen_day,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    await run(d, `INSERT INTO users (id,member_no,email_hash,email_enc,gender,birth_year,age_status,age_checked_day,queued_at,admitted_at,seen_day,created_at,privacy_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       id, String(no), await d.keys.hash('email', email), await d.keys.seal('email:' + id, email), g, p?.[1] ?? null, age, age === 'approved' ? jstDay(now - daysAgo * DAY) : null,
-      g === 'm' && age === 'approved' ? now - daysAgo * DAY : null, admitted ? now - (daysAgo - 1) * DAY : null, jstDay(now - (p?.[8] ?? 0) * DAY), now - daysAgo * DAY);
+      g === 'm' && age === 'approved' ? now - daysAgo * DAY : null, admitted ? now - (daysAgo - 1) * DAY : null, jstDay(now - (p?.[8] ?? 0) * DAY), now - daysAgo * DAY, p && key !== 's_privacy' ? now : null);
     if (p) await run(d, 'INSERT INTO profiles (user_id,nickname,area,topics,style,times,about) VALUES (?,?,?,?,?,?,?)', id, p[0], AREAS[p[2]]!, JSON.stringify(p[3]), STYLES[p[4]]!, JSON.stringify(p[5]), p[6]);
     return id;
   };
@@ -53,6 +53,7 @@ export async function seed(d: Deps, pics: Pics): Promise<Seeded> {
   // 途中の段階の人
   await add('s_basic', null, null, 'none', false, 0);
   await add('s_profile', 'f', ['', 1989, 0, [], 0, [], '', null, 0], 'none', false, 0); await run(d, 'DELETE FROM profiles WHERE user_id=?', ids.s_profile!);
+  await add('s_privacy', 'f', ['ともみ', 1986, 1, ['雑談'], 0, [], '', null, 0], 'none', false, 0);
   await add('s_age', 'f', ['さとみ', 1989, 2, ['雑談'], 0, [], '', null, 0], 'none', false, 0);
   for (const [k, g, n, y, h] of [['s_status', 'f', 'えり', 1991, 3], ['a2', 'm', 'だいき', 1980, 9]] as const) {
     await add(k, g, [n, y, 2, ['雑談'], 1, [], '', null, 0], 'pending', false, 1);
@@ -74,13 +75,13 @@ export async function seed(d: Deps, pics: Pics): Promise<Seeded> {
   d.now = back;
   // 通報と、入金待ちの申込み
   const rid = randomId(), target = (await userById(d, ids.m3!))!;
-  await run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence_enc,created_at) VALUES (?,?,?,?,?,?,?,?,?)', rid, ids.f2!, target.id, target.member_no, target.email_hash, '勧誘・営業・投資の話',
-    await d.keys.seal('report:' + rid, '断っても勧誘が続いて困っています。'), await d.keys.seal('evidence:' + rid, JSON.stringify([{ by: '相手', at: now - 90000000, text: 'よかったら投資の勉強会に来ませんか' }, { by: '通報した人', at: now - 89700000, text: 'そういうお話は遠慮します' }, { by: '相手', at: now - 89400000, text: '一度だけでいいので。会場は新宿です' }])), now - 5 * 3600000);
+  await run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,created_at) VALUES (?,?,?,?,?,?,?,?,?)', rid, ids.f2!, target.id, target.member_no, target.email_hash, '勧誘・営業・投資の話',
+    await d.keys.seal('report:' + rid, '断っても勧誘が続いて困っています。'), JSON.stringify(await evidence(d, ids.f2!, m2, 20)), now - 5 * 3600000);
   const taku = (await userById(d, ids.m1!))!; await run(d, 'INSERT INTO payments (id,user_id,member_no,provider,amount,requested_at,expires_at) VALUES (?,?,?,?,?,?,?)', randomId(), taku.id, taku.member_no, 'bank', d.config.price, now - DAY, now + 6 * DAY);
   const hiro = (await userById(d, ids.m2!))!, s = now - 24 * DAY; await run(d, "INSERT INTO payments (id,user_id,member_no,provider,amount,status,requested_at,expires_at,received_day,confirmed_at,period_start,period_end) VALUES (?,?,?,?,?,'confirmed',?,?,?,?,?,?)", randomId(), hiro.id, hiro.member_no, 'bank', d.config.price, s - DAY, s + 6 * DAY, jstDay(s), s, s, s + 30 * DAY); await run(d, 'UPDATE users SET paid_until=? WHERE id=?', s + 30 * DAY, hiro.id);
 
   const tokens = {} as Seeded['tokens'];
-  for (const k of ['misaki', 'kenji', 's_basic', 's_profile', 's_age', 's_status', 's_wait'] as const) tokens[k] = await startSession(d, ids[k]!);
+  for (const k of ['misaki', 'kenji', 's_basic', 's_profile', 's_privacy', 's_age', 's_status', 's_wait'] as const) tokens[k] = await startSession(d, ids[k]!);
   return { tokens, match, ids };
 }
 void b64;

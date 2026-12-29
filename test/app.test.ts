@@ -190,11 +190,11 @@ test('TC-53 期限の案内は7日前と当日の2通だけ。件名と本文に
 test('TC-60 通報: 添えた会話だけを運営が読める。添えなければ読めない。開いたことが記録に残る', async () => {
   const k = await kit(), f = await k.person('f'), m = await k.person('m'), id = await k.match(f, m); await f.req(`/talk/${id}`, { text: 'ないしょの文' });
   await f.req(`/u/${m.id}/report`, { category: 'その他', detail: 'こまっています' }); let r = k.q('SELECT * FROM reports')[0]; let t = (await k.adm(`/admin/reports/${r.id}`)).text; assert.ok(!t.includes('ないしょの文') && t.includes('こまっています'));
-  await f.req(`/u/${m.id}/report`, { category: 'その他', attach: '1', block: '1' }); r = k.q('SELECT * FROM reports ORDER BY rowid DESC')[0]; t = (await k.adm(`/admin/reports/${r.id}`)).text; assert.ok(t.includes('ないしょの文'));
+  await f.req(`/u/${m.id}/report`, { category: 'その他', attach: '20', block: '1' }); r = k.q('SELECT * FROM reports ORDER BY rowid DESC')[0]; t = (await k.adm(`/admin/reports/${r.id}`)).text; assert.ok(t.includes('ないしょの文'));
   assert.ok(k.q('SELECT action FROM audit_log').some((a) => a.action.includes('会話を開いた'))); assert.equal((await m.req(`/u/${f.id}`)).status, 403);
 });
 test('TC-61 強制退会: 情報が消え、同じアドレスで登録できない。先に退会して逃げても効く', async () => {
-  const k = await kit(), f = await k.person('f'), m = await k.person('m'); await f.req(`/u/${m.id}/report`, { category: 'その他' }); await m.req('/me/leave', { sure: '1' }); assert.equal(m.row(), undefined);
+  const k = await kit(), f = await k.person('f'), m = await k.person('m'); await f.req(`/u/${m.id}/report`, { category: 'その他' }); await m.req('/me/leave', { sure: '1' }); assert.equal(m.row().status, 'left');
   await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'ban' }); const r = await k.login(m.email); assert.equal(r.s.token, undefined);
   k.tick(366 * k.DAY); await housekeeping(k.deps()); assert.equal(k.q('SELECT * FROM banned').length, 0);
 });
@@ -202,12 +202,13 @@ test('TC-62 利用停止: その場で使えなくなる。解決した通報の
   const k = await kit(), f = await k.person('f'), m = await k.person('m'); await f.req(`/u/${m.id}/report`, { category: 'その他', detail: 'x' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'suspend' });
   assert.equal((await m.req('/search')).to, '/start/status'); assert.equal((await f.req(`/u/${m.id}`)).status, 403); k.tick(91 * k.DAY); await housekeeping(k.deps()); assert.equal(k.q('SELECT * FROM reports').length, 0);
 });
-test('TC-70 退会: 個人の情報がどの表にも残らず、支払いは番号と金額だけが残る', async () => {
+test('TC-70 退会: 本人の情報はすぐに消え、7日後にはどの表にも残らない。支払いは番号と金額だけが残る', async () => {
   const k = await kit(), f = await k.person('f'), m = await k.person('m', { nickname: 'けすひと' }), id = await k.match(f, m); await k.pay(m); await k.photo(m); await m.req(`/talk/${id}`, { text: 'a' }); await m.req('/me/contacts', { email: 'wife@example.test' }); await m.req(`/u/${f.id}/block`, {});
   await m.req('/me/leave', {}); assert.ok(m.row(), '確認の印がなければ消えない'); await m.req('/me/leave', { sure: '1' });
-  assert.equal(k.files.m.size, 0); const hash = await k.keys.hash('email', m.email);
+  assert.equal(k.files.m.size, 0); const hash = await k.keys.hash('email', m.email); assert.equal((await m.req('/search')).to, '/login'); for (const t of ['sessions', 'photos', 'age_checks', 'hidden_contacts', 'outbox']) assert.equal(k.q(`SELECT * FROM ${t} WHERE user_id=?`, m.id).length, 0, t);
+  const u = m.row(); assert.deepEqual([u.email_enc, u.birth_year, u.gender, u.paid_until], ['', null, null, null], 'すぐに消えるもの'); assert.equal(k.q('SELECT about,area FROM profiles WHERE user_id=?', m.id)[0].area, ''); k.tick(8 * k.DAY); await housekeeping(k.deps());
   for (const { name } of k.q("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")) { const s = JSON.stringify(k.q(`SELECT * FROM ${name}`)); for (const x of [m.id, hash, 'けすひと']) assert.ok(!s.includes(x), `${name} に残っている`); }
-  const p = k.q('SELECT * FROM payments')[0]; assert.equal(p.user_id, null); assert.equal(p.member_no, m.no); assert.equal((await m.req('/search')).to, '/login');
+  const p = k.q('SELECT * FROM payments')[0]; assert.equal(p.user_id, null); assert.equal(p.member_no, m.no);
 });
 test('TC-80 管理画面: 権限がなければ、あることも分からない。会員の画面にメールと会話の相手が出ない', async () => {
   const k = await kit(), f = await k.person('f'); for (const u of ['/admin', '/admin/age', '/admin/settings', '/admin/member?no=' + f.no]) assert.equal((await f.req(u)).status, 404); await f.req('/admin/settings', { women_gate: '1' }); assert.equal(k.q("SELECT v FROM settings WHERE k='women_gate'")[0].v, '50');
@@ -285,7 +286,7 @@ test('TC-54 入金: 退会したあとに振り込まれた分も、返金を記
 test('TC-63 通報: 先にブロックされても、会話を終えられても、7日以内なら会話を添えて通報できる', async () => {
   for (const run of [(m: any, f: any) => m.req(`/u/${f.id}/block`, {}), (m: any, f: any, id: string) => m.req(`/talk/${id}/end`, {})]) {
     const k = await kit(), f = await k.person('f'), m = await k.person('m'), id = await k.match(f, m), o = await k.person('f'); await k.pay(m); await m.req(`/talk/${id}`, { text: 'ひどい言葉' }); await run(m, f, id);
-    assert.match((await f.req('/talk')).text, /終わった会話/); await f.req(`/u/${m.id}/report`, { category: 'しつこい・こわい・失礼', attach: '1' }); const r = k.q('SELECT * FROM reports')[0]; assert.match((await k.adm(`/admin/reports/${r.id}`)).text, /ひどい言葉/);
+    assert.match((await f.req('/talk')).text, /終わった会話/); await f.req(`/u/${m.id}/report`, { category: 'しつこい・こわい・失礼', attach: '20' }); const r = k.q('SELECT * FROM reports')[0]; assert.match((await k.adm(`/admin/reports/${r.id}`)).text, /ひどい言葉/);
     await m.req('/me/privacy', { hidden: '1' }); assert.equal((await o.req(`/u/${m.id}/report`)).status, 403, '関わりのない人は開けない');
   }
 });

@@ -9,6 +9,8 @@ export interface Config {
   operator: { name: string; address: string; tel: string; mail: string };
   /** ログイン画面で、人の操作かを確かめる部品(Turnstile)の公開の鍵。空なら出さない(公開版では必須) */
   turnstileSiteKey: string;
+  /** 会話を残して使う目的。会員に見せる文で書く。空の間は同意の画面を出さず、会話は7日を超えて残さない */
+  talkUse: string;
   /** 公開前に済ませること。済んだ日を YYYY-MM-DD で入れる */
   done: { legalReview: string; policeFiling: string; telecomFiling: string };
 }
@@ -22,6 +24,7 @@ export const defaultConfig: Config = {
   bank: { name: 'PayPay銀行', branch: '(開設後に入れる)', type: '普通', number: '(開設後に入れる)', holder: 'sandbox (代表者名)' },
   operator: { name: '(公開前に入れる)', address: '(公開前に入れる)', tel: '(公開前に入れる)', mail: '(公開前に入れる)' },
   turnstileSiteKey: '',
+  talkUse: '',
   done: { legalReview: '', policeFiling: '', telecomFiling: '' },
 };
 
@@ -36,6 +39,7 @@ export const LIMITS = {
   evidenceDays: 90,
   openReportDays: 180,
   endedTalkDays: 7,
+  keptTalkDays: 365,     // 二人とも同意した会話を残す日数(仮)。会話が終わってから数える
   // メールは1日100通までの無料枠を、用途ごとに分けて使う(仮)。会員のログインの分は、ほかの用途に使わせない
   mailsPerDay: 95,
   mailsForMembers: 50,   // 会員の確認コードのためにとっておく数
@@ -59,7 +63,8 @@ export const LIMITS = {
   // 無料枠のCPUは1回10ミリ秒まで。定期処理は少しずつ、こまめに動かす
   mailsPerRun: 10,
   admitPerRun: 20,
-  reportEvidenceMessages: 20,
+  reportEvidence: [20, 200], // 通報に添える件数。大量に送りつけられても、前の会話まで届くように選べる
+  reportAround: 50,      // 選んだメッセージの前後に添える件数
 } as const;
 
 export const AREAS = ['都心(千代田・中央・港)', '23区 東部', '23区 西部', '23区 南部', '23区 北部', '多摩 東部', '多摩 西部'] as const;
