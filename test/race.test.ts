@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cancelNext, confirmPayment, recheck, recordRefund, resume, suspend } from '../src/billing.ts';
+import { cancelNext, confirmPayment, leave, recheck, recordRefund, resume, suspend } from '../src/billing.ts';
 import { LIMITS } from '../src/config.ts';
 import { housekeeping } from '../src/cron.ts';
 import type { Deps } from '../src/deps.ts';
+import { leaveUser } from '../src/store.ts';
 import { jpeg, kit, type Kit } from './kit.ts';
 
 // 二度押しと、2つの画面からの操作。DBの応答に間を置き、2つの操作が重なるようにする
@@ -86,4 +87,36 @@ test('TC-218 退会した人への警告や出し直しは、処置したこと�
 test('TC-219 お金の記録は8年、入金のなかった申込みは1年で消える。会員へのお知らせは、最初の画面とマイページに出る', async () => {
   const k = await kit(), m = await k.person('m'); await k.pay(m); await k.adm('/admin/receipts', { day, amount: '1' }); const x = await k.person('m'); await x.req('/me/pay', {}); await x.req('/me/pay/cancel', {}); k.tick(366 * D); await housekeeping(k.deps()); assert.deepEqual(k.q('SELECT status FROM payments').map((r) => r.status), ['confirmed']); k.tick(LIMITS.ledgerDays * D); await housekeeping(k.deps()); assert.equal(k.q('SELECT * FROM payments').length + k.q('SELECT * FROM receipts').length, 0);
   const f = await k.person('f'); await k.adm('/admin/settings', { signups_open: '1', messaging_open: '1', women_gate: '50', notice: '規約を変えます<b>' }); assert.match((await f.req('/me')).text, /規約を変えます&lt;b&gt;/); assert.match((await k.adm('/')).text, /規約を変えます/);
+});
+test('TC-220 1人が同時にたくさん通報しても、運営への知らせの枠を使い切らない。ほかの人の18歳未満の通報はすぐに届く', async () => {
+  for (const cat of ['その他', '18歳未満と思われる']) { const k = await kit(); k.over.owner = 'o@app.test'; const f = await k.person('f'), h = await k.person('f'), ms: any[] = []; for (let i = 0; i < 9; i++) ms.push(await k.person('m')); const own = () => k.mails.filter((x) => x.to === 'o@app.test').length, db = slow(k, 1).db, real = k.over.mailer; k.over.db = db; k.over.mailer = { send: async (x) => { await wait(5); k.mails.push(x); } };
+    await Promise.all(ms.slice(0, 8).map((m) => f.req(`/u/${m.id}/report`, { category: cat }))); assert.equal(own(), 1, cat); delete k.over.db; if (real) k.over.mailer = real; else delete k.over.mailer; k.tick(H); await h.req(`/u/${ms[8].id}/report`, { category: '18歳未満と思われる' }); assert.equal(own(), 2, cat); }
+});
+test('TC-221 18歳未満の通報を1件した人の、ほかの種類の通報もすぐに届く', async () => {
+  const k = await kit(); k.over.owner = 'o@app.test'; const f = await k.person('f'), a = await k.person('m'), b = await k.person('m'); await f.req(`/u/${a.id}/report`, { category: 'その他' }); await f.req(`/u/${b.id}/report`, { category: '18歳未満と思われる' }); assert.equal(k.mails.filter((x) => x.to === 'o@app.test').length, 2);
+  for (let i = 0; i < 30; i++) { k.e.db.prepare("INSERT INTO reports (id,target_no,category,created_at) VALUES (?,'1','その他',?)").run('n' + i, k.clock.t); k.tick(660000); await housekeeping(k.deps()); } assert.ok(k.q('SELECT MAX(owner) AS n FROM mail_days')[0].n <= 5, '急ぐ知らせの分を残す');
+});
+test('TC-222 退会のとき、返金が2つあれば2つとも番地を伝える。メールを送れなければ、送ったとは書かない', async () => {
+  for (const down of [false, true]) { const k = await kit(), m = await k.person('m'); await k.pay(m); k.tick(D); await k.pay(m); await k.adm('/admin/receipts', { day, amount: '3000', no: m.no, again: '1' }); await k.adm(`/admin/receipts/${k.q('SELECT id FROM receipts')[0].id}/refund`, { do: 'ask', amount: '3000' }); if (down) k.over.mailer = { send: async () => { throw new Error('down'); } };
+    const t = (await m.req('/me/leave', { sure: '1' })).text, ids = k.q('SELECT id FROM refunds').map((r) => r.id); assert.equal(ids.length, 2); for (const id of ids) assert.ok(t.includes(`/refund/${id}`)); assert.equal(t.includes('メールでも送りました'), !down); if (down) assert.match(t, /https:\/\/app\.test\/refund\//); else for (const id of ids) assert.ok(k.mails.at(-1)!.text.includes(id)); assert.equal(m.row().email_enc, ''); }
+});
+test('TC-223 確定に使った入金を、もう一度記録しようとしたら知らせる', async () => {
+  const k = await kit(), m = await k.person('m'); await m.req('/me/pay', {}); const p = k.q('SELECT id FROM payments')[0].id; await k.adm('/admin/receipts', { day, amount: '4000', no: m.no }); k.tick(D); await k.adm(`/admin/payments/${p}/confirm`, { amount: '6000', day: '2027-02-11' }); assert.ok(m.row().paid_until); assert.equal((await k.adm('/admin/receipts', { day, amount: '4000', no: m.no })).status, 400); assert.equal((await k.adm('/admin/receipts', { day, amount: '4000' })).status, 400, '番号なしでも'); assert.equal((await k.adm('/admin/receipts', { day: '2027-02-11', amount: '10000' })).status, 400, '確定した入金と、番号なしの記録'); assert.equal(k.q('SELECT * FROM receipts').length, 1);
+});
+test('TC-224 退会と入金の確定が重なっても、支払った分が宙に浮かない', async () => {
+  for (const gap of [0, 2, 4, 6, 9]) { const k = await kit(), m = await k.person('m'); await k.pay(m); k.tick(D); await m.req('/me/pay', {}); const p = k.q("SELECT id FROM payments WHERE status='waiting'")[0].id, d = slow(k), a = leave(d, m.id, (x) => x); await wait(gap); const [r, c] = await Promise.all([a, confirmPayment(d, p, 10000, '2027-02-11', true)]); const q = k.q('SELECT status FROM payments WHERE id=?', p)[0].status; assert.equal(m.row().status, 'left'); if (c.ok) { assert.equal(q, 'refunding'); assert.equal(r.asks.length, 1); } else assert.equal(q, 'cancelled'); assert.equal(m.row().paid_until, null); }
+});
+test('TC-225 書き込みのあとに答えが届かなくても、済んだものとして扱う。本当の失敗は、そのまま伝える', async () => {
+  const k = await kit(), m = await k.person('m'); await k.pay(m); k.tick(D); await k.pay(m); const db = k.deps().db; let n = 0; k.over.db = { prepare: (q: string) => db.prepare(q), batch: async (l: any) => { const r = await db.batch(l); if (!n++) throw new Error('network'); return r; } } as any; assert.ok(await cancelNext(k.deps(), m.id)); assert.equal(k.q("SELECT * FROM payments WHERE status='refunding'").length, 1); n = 0; let tries = 0; k.over.db = { prepare: (q: string) => db.prepare(q), batch: async () => { tries++; throw new Error('D1 down'); } } as any; await assert.rejects(suspend(k.deps(), m.id), /D1 down/); assert.equal(tries, 1); delete k.over.db; assert.equal(m.row().status, 'active');
+});
+test('TC-226 運営が、始まる前の分の返金先を聞いたら、その分は使えなくなる', async () => {
+  const k = await kit(), m = await k.person('m'); await k.pay(m); const t = m.row().paid_until; k.tick(D); const b = await k.pay(m); await k.adm(`/admin/payments/${b}/refund`, { do: 'ask', amount: '10000' }); assert.equal(paid(k, m), t); assert.equal(k.q('SELECT status FROM payments WHERE id=?', b)[0].status, 'refunding');
+  const x = await k.person('m'), c = await k.pay(x), e = x.row().paid_until; await k.adm(`/admin/payments/${c}/refund`, { do: 'ask', amount: '5000' }); assert.equal(paid(k, x), e, '始まっている分は、返金を記録するまで使える');
+});
+test('TC-227 使えない間も、知人の設定とお知らせは見られる。止めている人へ期限の案内は送らず、その人のメッセージも知らせない', async () => {
+  const k = await kit(), f = await k.person('f'), m = await k.person('m'), id = await k.match(f, m); await k.pay(m); await m.req(`/talk/${id}`, { text: 'a' }); await recheck(k.deps(), m.id); await k.adm('/admin/settings', { signups_open: '1', messaging_open: '1', women_gate: '50', notice: '終了のお知らせ' }); assert.match((await m.req('/start/age')).text, /終了のお知らせ/); await m.req('/me/contacts', { email: 'x@example.test' }); assert.equal(k.q('SELECT * FROM hidden_contacts').length, 1); k.mails.length = 0; k.tick(D); await housekeeping(k.deps()); assert.equal(k.mails.filter((x) => x.to === f.email).length, 0); k.tick(24 * D); await housekeeping(k.deps()); assert.equal(k.mails.filter((x) => x.subject === 'ご利用期限のお知らせ').length, 0);
+  await suspend(k.deps(), m.id); assert.match((await (await k.login(m.email)).req('/start/status')).text, /終了のお知らせ/);
+});
+test('TC-228 強制退会と入金の確定が重なっても、退会した人の期限は作られない', async () => {
+  for (const gap of [0, 2, 5, 8, 11, 14, 17]) { const k = await kit(), m = await k.person('m'); await m.req('/me/pay', {}); const p = k.q('SELECT id FROM payments')[0].id, c = confirmPayment(slow(k), p, 10000, day); await wait(gap); await leaveUser(k.deps(), m.id); const r = await c; assert.equal(m.row().paid_until, null); assert.equal(k.q('SELECT status FROM payments')[0].status, r.ok ? 'confirmed' : 'cancelled'); }
 });
