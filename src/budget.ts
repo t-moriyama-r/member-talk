@@ -111,8 +111,9 @@ export async function alertOwner(d: Deps): Promise<void> {
   const day = utcDay(d.now());
   const tell = async (col: 'alerted' | 'f_alerted', level: Level, text: string) => {
     if (!level || !d.owner) return;
-    const r = await d.db.prepare(`UPDATE usage SET ${col}=?1 WHERE day=?2 AND ${col}<?1`).bind(level, day).run();
-    if (r.meta.changes) await tellOwner(d, '使用量のお知らせ', text);
+    // 送れたときだけ、知らせた印を付ける
+    if (!(await d.db.prepare(`SELECT 1 FROM usage WHERE day=?2 AND ${col}<?1`).bind(level, day).first()) || !(await tellOwner(d, '使用量のお知らせ', text, 'usage'))) return;
+    await d.db.prepare(`UPDATE usage SET ${col}=?1 WHERE day=?2 AND ${col}<?1`).bind(level, day).run();
   };
   await tell('alerted', d.level, d.level === 2 ? '今日の使用量が上限の95%を超えたため、全体を止めました。朝9時に再開します。' : '今日の使用量が上限の80%を超えたため、新しい登録と写真の追加を止めました。');
   const f = d.fileLevel ?? 0;

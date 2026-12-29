@@ -35,6 +35,8 @@ export const LIMITS = {
   messagesPerPage: 30,  // 一度に開く数。暗号を解く時間を抑える
   ageImageHours: 72,
   paymentWaitDays: 7,
+  recheckDays: 30,       // 書類の出し直しで使えなかった日数を、期間に足す上限(仮)
+  ledgerDays: 8 * 365,   // 支払いの記録を残す日数。帳簿の保存は、申告の期限の翌日から最長7年
   refundFormDays: 30,    // 返金先を書く画面を開ける日数(仮)
   refundKeepDays: 60,    // 返金先を受け取ってから、返金が済まなくても消すまでの日数(仮)
   reportHours: 24,
@@ -43,12 +45,13 @@ export const LIMITS = {
   endedTalkDays: 7,
   keptTalkDays: 365,     // 二人とも同意した会話を残す日数(仮)。会話が終わってから数える
   ownerNoticeMinutes: 10, // 通報の知らせを続けて送る間隔(仮)
-  ownerReportsPerDay: 6, // 1日に送る、通報の知らせの数。超えた分は、まとめの知らせに入る(仮)
+  ownerReportsPerDay: { urgent: 5, other: 3 }, // 1日に送る、通報の知らせの数。急ぐもの(18歳未満など)は別に数える。超えた分は、まとめの知らせに入る(仮)
   ownerDigestHours: [9, 18], // 書類や入金の知らせをまとめて送る時刻(日本時間、仮)
-  // メールは1日100通までの無料枠を、用途ごとに分けて使う(仮)。残りの10通は運営への知らせに使う。会員のログインの分は、ほかの用途に使わせない
-  mailsPerDay: 90,
+  // メールは1日100通までの無料枠を、用途ごとに分けて使う(仮)。残りの14通は運営への知らせに使う。会員のログインの分は、ほかの用途に使わせない
+  mailsPerDay: 86,
   mailsForMembers: 50,   // 会員の確認コードのためにとっておく数
   againPerDay: 20,       // そのうち、初めて見る端末から、その日の2通目以降を頼まれた分
+  againPerMember: 5,     // そのうち、1人あてに送る分
   netsPerDay: 3,         // 会員の枠を使える、1人あたりの回線の数
   newCodesPerDay: 30,    // 新しく登録する人への確認コード
   newCodesKept: 10,      // お知らせが多い日でも、新しく登録する人のために残す数

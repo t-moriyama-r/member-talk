@@ -8,7 +8,7 @@
 | 2 | ★ドメインを買う | `.com` は年11.17ドル(12/29に確認) | 1 |
 | 3 | ★メール送信会社に、使えるかを問い合わせる | 0円 | なし |
 | 4 | ★サービス名を最終決定する | 0円 | なし |
-| 5 | 「準備中」のまま配置する | 0円 | 1、2 |
+| 5 | 「準備中」のまま配置する。ドメインなしでも、運営者だけで試せる | 0円 | 1 |
 | 6 | ★PayPay銀行の口座を開く | 口座開設の条件で確かめる | なし |
 | 7 | ★警察署へ届け出る | 手数料0円、証明書700円 | 2、4 |
 | 8 | ★総務省の総合通信局へ届け出る | 証明書300円と郵送代。手数料の記載は見つからなかった | なし |
@@ -30,7 +30,7 @@
 ## 3. メール送信会社
 
 - 第一候補は[Resend](https://resend.com/pricing)です。無料で[1日100通、月3,000通](https://resend.com/docs/knowledge-base/account-quotas-and-limits)まで送れます。
-- [禁止事項](https://resend.com/legal/acceptable-use)に出会い系の名指しはありません。ただし、「高リスク」と判断した業種を断れると書かれています。登録の前に、既婚者向けであることを伝えて確かめます。
+- [禁止事項](https://resend.com/legal/acceptable-use)に出会い系の名指しはありません。ただし、「高リスク」と判断した業種を断れると書かれています。登録の前に、既婚者向けであることを伝えて確かめます。問い合わせ文の下書きは、このリポジトリの外に置いています。
 - 断られたときの候補は[Cloudflare Email Service](https://developers.cloudflare.com/email-service/platform/pricing/)です。会員に送るには月5ドルの有料プランが要ります。月3,000通までは追加の費用がかかりません。超えた分は1,000通ごとに0.35ドルです。
 - 会社を替えるときは、`src/platform.ts` の送信の部分だけを書き換えます。
 
@@ -41,7 +41,7 @@
 1. D1とKVを作り、`wrangler.jsonc` の `TODO` を置き換える
 2. `npx wrangler d1 migrations apply DB --remote`
 3. 秘密の値を `npx wrangler secret put 名前` で入れる(下の表)
-4. `npm test` と `npm run check:release` を通してから、`npm run build:client`、`npx wrangler deploy`
+4. `npm run build:client`、`npm test`、`npm run check:release` の順に通してから、`npx wrangler deploy`
 
 | 値 | 中身 |
 |---|---|
@@ -60,11 +60,25 @@
 | Access(`/admin`) | 公開後も残す。運営者のアドレスに絞り、二段階認証を必須にする |
 | Turnstile | 種類は「管理対象」。[無料で、回数の上限はない](https://developers.cloudflare.com/turnstile/plans/) |
 | WAFのカスタムルール(無料は5つまで) | 日本以外からのアクセスを止める |
-| レート制限(無料は1つ、10秒単位、IPごと) | すべてのパスを対象に、10秒で100回を目安にする。アプリの側で断っても、その呼び出しは[1日10万回の無料枠](https://developers.cloudflare.com/workers/platform/limits/)に数えられるため、手前で止める。`/login` は、アプリの回数の上限とTurnstileでも守る。たくさんの場所から続けて開かれると、これだけでは防ぎきれず、その日は止まることがある(請求にはならない)。そのときはカスタムルールで相手を止めるか、有料プランに切り替える |
+| レート制限(無料は1つ、10秒単位、IPごと) | すべてのパスを対象に、10秒で100回を目安にする。アプリの側で断っても、その呼び出しは[1日10万回の無料枠](https://developers.cloudflare.com/workers/platform/limits/)に数えられるため、手前で止める。`/login` は、アプリの回数の上限とTurnstileでも守る |
 | DDoS対策 | 標準で有効 |
 | 通知 | 使用量の知らせを有効にする |
 
 Accessは無料プランでも、登録のときに[支払い方法の入力が要ります](https://developers.cloudflare.com/cloudflare-one/setup/)。請求はされないと書かれています。
+
+### ドメインを買う前に、運営者だけで試すとき
+
+Cloudflareのアカウントがあれば、Cloudflareが用意する `workers.dev` の番地で試せます。会員は入れず、`OPEN` も入れません。
+
+1. `wrangler.jsonc` の `workers_dev` を `true` に変える(試すあいだだけ)
+2. 試し用のD1とKVを、公開用とは別に作って配置する
+3. Workerの設定で、`workers.dev` の番地に[Accessを付ける](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)。運営者のアドレスだけを通す
+4. Turnstileに、`workers.dev` の番地を登録する
+5. メールは、Resendの試し用の差出人(`resend.dev`)を使う。[自分のアドレスにだけ送れる](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain)
+6. 「10. 本物の環境で確かめること」を試す
+7. 終わったら `workers_dev` を `false` に戻し、試し用のD1とKVを消す
+
+自分のドメインに付けたWAFのルールは、`workers.dev` の番地には効きません。Accessを外さないでください。
 
 ## 7. 警察への届出
 

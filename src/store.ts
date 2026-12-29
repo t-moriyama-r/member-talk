@@ -1,4 +1,4 @@
-import { DAY, LIMITS } from './config.ts';
+import { DAY, LIMITS, REPORT_CATEGORIES } from './config.ts';
 import { randomDigits, randomId } from './crypto.ts';
 import type { Deps, User } from './deps.ts';
 import { jstDay } from './util.ts';
@@ -29,7 +29,7 @@ export async function rateLimit(d: Deps, key: string, max: number, windowMs: num
 
 // ---- ログイン ----
 // メールは1日の数に限りがある。会員がログインするための分をとっておき、残りをほかの用途で分ける
-export type MailKind = 'member' | 'again' | 'fresh' | 'news' | 'other' | 'owner';
+export type MailKind = 'member' | 'again' | 'fresh' | 'news' | 'other' | 'owner' | 'urgent' | 'usage';
 const REST = LIMITS.mailsPerDay - LIMITS.mailsForMembers, ALL = `member+again+fresh+news+other<${LIMITS.mailsPerDay}`, INFO = `news+other<${REST - LIMITS.newCodesKept} AND fresh+news+other<${REST} AND ${ALL}`;
 const MAIL_ROOM: Record<MailKind, string> = {
   member: ALL,
@@ -37,7 +37,10 @@ const MAIL_ROOM: Record<MailKind, string> = {
   fresh: `fresh<${LIMITS.newCodesPerDay} AND fresh+news+other<${REST} AND ${ALL}`,
   news: `news<${LIMITS.newsPerDay} AND ${INFO}`,
   other: INFO,
-  owner: 'owner<10', // 運営への知らせ。上の数とは別に10通まで
+  // 運営への知らせ。上の数とは別に14通まで。ふつう、急ぐ通報、使用量を分けて数え、どれかが多い日もほかの知らせを必ず送れるようにする
+  owner: 'owner<5',
+  urgent: 'urgent<5',
+  usage: 'usage<4',
 };
 /** 1通分の枠を取る。取れなければ送らない。 */
 export async function takeMail(d: Deps, kind: MailKind): Promise<boolean> {
@@ -64,7 +67,9 @@ export async function issueCode(d: Deps, email: string, mine = false, net = ''):
     th, h, await d.keys.hash('code', th + code), d.now() + LIMITS.codeMinutes * 60000, d.now());
   const day = new Date(d.now()).toISOString().slice(0, 10);
   const first = (await rateLimit(d, `net:${day}:${net}:${h}`, 1, DAY)) && (await rateLimit(d, `first:${day}:${h}`, LIMITS.netsPerDay, DAY));
-  const room = await takeMail(d, !known ? 'fresh' : mine || first ? 'member' : 'again');
+  // 1人あての依頼がくり返されても、ほかの会員の分を減らさない
+  const more = mine || first || (await rateLimit(d, `again:${day}:${h}`, LIMITS.againPerMember, DAY));
+  const room = more && (await takeMail(d, !known ? 'fresh' : mine || first ? 'member' : 'again'));
   const send = async () => {
     if (!room) return console.error('mail quota: code not sent');
     try { await d.mailer.send({
@@ -202,7 +207,7 @@ export async function sendMessage(d: Deps, me: string, matchId: string, text: st
 export async function badges(d: Deps, u: User): Promise<{ likes: number; talk: number }> {
   const r = await one<{ likes: number; talk: number }>(d, `SELECT
     (SELECT COUNT(*) FROM likes l JOIN users u ON u.id=l.from_id LEFT JOIN profiles p ON p.user_id=u.id WHERE l.to_id=?1 AND l.created_at>?2
-       AND NOT EXISTS (SELECT 1 FROM likes k WHERE k.from_id=?1 AND k.to_id=u.id) AND ${VISIBLE}) AS likes,
+       AND NOT EXISTS (SELECT 1 FROM likes k WHERE k.from_id=?1 AND k.to_id=u.id) AND NOT EXISTS (SELECT 1 FROM passes x WHERE x.from_id=?1 AND x.to_id=u.id) AND ${VISIBLE}) AS likes,
     (SELECT COUNT(*) FROM matches m JOIN users u ON u.id=CASE WHEN m.a_id=?1 THEN m.b_id ELSE m.a_id END LEFT JOIN profiles p ON p.user_id=u.id
        WHERE m.ended_at IS NULL AND (m.a_id=?1 OR m.b_id=?1) AND ${VISIBLE}
        AND m.last_sender<>?1 AND m.last_at>CASE WHEN m.a_id=?1 THEN m.a_read_at ELSE m.b_read_at END) AS talk`,
@@ -211,16 +216,18 @@ export async function badges(d: Deps, u: User): Promise<{ likes: number; talk: n
 }
 
 // ---- 人数と案内 ----
-export interface Counts { women: number; men: number; queue: number; gate: number; slots: number }
+/** men は、いま表に出ている男性。held は、案内済みの男性の全員(利用を止めている人と、書類を出し直している人も席を使っている)。 */
+export interface Counts { women: number; men: number; held: number; queue: number; gate: number; slots: number }
 export async function counts(d: Deps): Promise<Counts> {
-  const c = await one<{ women: number; men: number; queue: number }>(d, `SELECT
-    COALESCE(SUM(u.gender='f' AND u.age_status='approved'),0) AS women,
-    COALESCE(SUM(u.gender='m' AND u.age_status='approved' AND u.admitted_at IS NOT NULL),0) AS men,
-    COALESCE(SUM(u.gender='m' AND u.age_status='approved' AND u.admitted_at IS NULL),0) AS queue
-    FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.status='active'`);
+  const c = await one<{ women: number; men: number; held: number; queue: number }>(d, `SELECT
+    COALESCE(SUM(u.gender='f' AND u.status='active' AND u.age_status='approved'),0) AS women,
+    COALESCE(SUM(u.gender='m' AND u.status='active' AND u.age_status='approved' AND u.admitted_at IS NOT NULL),0) AS men,
+    COALESCE(SUM(u.gender='m' AND u.admitted_at IS NOT NULL),0) AS held,
+    COALESCE(SUM(u.gender='m' AND u.status='active' AND u.age_status='approved' AND u.admitted_at IS NULL),0) AS queue
+    FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.status<>'left'`);
   const gate = Number(await setting(d, 'women_gate')) || 0;
-  const { women, men, queue } = c!;
-  return { women, men, queue, gate, slots: women >= gate ? Math.max(0, Math.min(queue, Math.floor(women * LIMITS.menPerWoman) - men)) : 0 };
+  const { women, men, held, queue } = c!;
+  return { women, men, held, queue, gate, slots: women >= gate ? Math.max(0, Math.min(queue, Math.floor(women * LIMITS.menPerWoman) - held)) : 0 };
 }
 /** 登録の早い順に男性を案内する。女性の人数の半分を超えて入れることはない。 */
 export async function admitMen(d: Deps, n: number): Promise<number> {
@@ -250,27 +257,42 @@ export async function trySend(d: Deps, u: { id: string; email_enc: string }, sub
   try { await d.mailer.send({ to: await emailOf(d, u), subject, text: body }); return 'sent'; } catch { console.error('mail failed'); return 'failed'; } // 宛先は記録しない
 }
 
-/** 運営に知らせる。会員番号や中身は書かない。 */
-export async function tellOwner(d: Deps, subject: string, text: string): Promise<boolean> {
-  if (!d.owner || !(await takeMail(d, 'owner'))) return false;
-  try { await d.mailer.send({ to: d.owner, subject, text }); return true; } catch { console.error('owner mail failed'); return false; }
+/** 運営に知らせる。会員番号や中身は書かない。送れなかった分は、枠に数えない。 */
+export async function tellOwner(d: Deps, subject: string, text: string, kind: 'owner' | 'urgent' | 'usage' = 'owner'): Promise<boolean> {
+  if (!d.owner || !(await takeMail(d, kind))) return false;
+  try { await d.mailer.send({ to: d.owner, subject, text }); return true; } catch {
+    console.error('owner mail failed'); await run(d, `UPDATE mail_days SET ${kind}=${kind}-1 WHERE day=? AND ${kind}>0`, new Date(d.now()).toISOString().slice(0, 10)); return false;
+  }
 }
-/** まだ知らせていない通報があれば知らせる。通報を受けたときと、定期処理で呼ぶ。続けて届いても、間をあけて1通にまとめる。 */
+const used = async (d: Deps, k: string) => (await one<{ n: number }>(d, 'SELECT n FROM rate_limits WHERE k=? AND expires_at>=?', k, d.now()))?.n ?? 0;
+/**
+ * まだ知らせていない通報があれば知らせる。通報を受けたときと、定期処理で呼ぶ。続けて届いても、間をあけて1通にまとめる。
+ * 18歳未満の通報は間をあけず、数も別に数える。1人が続けて通報しても、すぐに知らせるのは1日に種類ごとに1件目だけにし、ほかの人の通報が埋もれないようにする。
+ */
 export async function tellReports(d: Deps): Promise<void> {
-  if (!d.owner) return;
-  const n = (await one<{ n: number }>(d, "SELECT COUNT(*) AS n FROM reports WHERE status='open' AND told=0"))!.n;
-  if (!n || !(await rateLimit(d, 'owner:report', 1, LIMITS.ownerNoticeMinutes * 60000 - 1000)) || !(await rateLimit(d, 'owner:day:' + jstDay(d.now()), LIMITS.ownerReportsPerDay, DAY))) return;
-  const at = d.now();
-  if (await tellOwner(d, '確認のお願い', `新しい通報が${n}件届きました。管理画面で確認してください。`)) await run(d, "UPDATE reports SET told=1 WHERE status='open' AND told=0 AND created_at<=?", at);
+  // 同時に届いた通報で、知らせが何通も出ないように、1つずつ行う。待たずに帰った分は、定期処理が知らせる
+  if (!d.owner || !(await rateLimit(d, 'owner:lock', 1, 30000))) return;
+  try { await tellNow(d); } finally { await run(d, "DELETE FROM rate_limits WHERE k='owner:lock'"); }
+}
+async function tellNow(d: Deps): Promise<void> {
+  const now = d.now(), rows = await all<{ category: string; quiet: number }>(d, `SELECT r.category, EXISTS (SELECT 1 FROM reports q WHERE q.reporter_id=r.reporter_id AND q.told=1 AND q.created_at>?1 AND (q.category=?2)=(r.category=?2)) AS quiet
+    FROM reports r WHERE r.status='open' AND r.told=0 AND r.created_at<=?3`, now - DAY, REPORT_CATEGORIES[0], now), loud = rows.filter((r) => !r.quiet);
+  if (!loud.length) return;
+  const kind = loud.some((r) => r.category === REPORT_CATEGORIES[0]) ? 'urgent' : 'other', key = `owner:${kind}:${jstDay(now)}`;
+  if ((kind === 'other' && (await used(d, 'owner:report'))) || (await used(d, key)) >= LIMITS.ownerReportsPerDay[kind]) return;
+  if (!(await tellOwner(d, kind === 'urgent' ? '至急の確認のお願い' : '確認のお願い', `新しい通報が${rows.length}件届きました。管理画面で確認してください。`, kind === 'urgent' ? 'urgent' : 'owner'))) return;
+  await run(d, "UPDATE reports SET told=1 WHERE status='open' AND told=0 AND created_at<=?", now);
+  await rateLimit(d, key, 1, DAY); await rateLimit(d, 'owner:report', 1, LIMITS.ownerNoticeMinutes * 60000 - 1000);
 }
 /** 待っている仕事を、1日2回まとめて知らせる。何もなければ送らない。 */
 export async function tellDigest(d: Deps): Promise<void> {
   const h = new Date(d.now() + 9 * 3600000).getUTCHours(), slot = `${jstDay(d.now())}:${h}`;
   if (!d.owner || !(LIMITS.ownerDigestHours as readonly number[]).includes(h) || (await setting(d, 'digest')) === slot) return;
+  const at = d.now() - 1; // 数えている間に届いた通報は、知らせていないものとして残す
   const n = (await one<Record<string, number>>(d, `SELECT (SELECT COUNT(*) FROM reports WHERE status='open') AS 通報, (SELECT COUNT(*) FROM age_checks WHERE status='pending') AS 年齢確認,
     (SELECT COUNT(*) FROM photos WHERE status='pending') AS 写真, (SELECT COUNT(*) FROM payments WHERE status='waiting') AS 入金の申込み, (SELECT COUNT(*) FROM refunds WHERE sent_at IS NOT NULL AND done_at IS NULL) AS 返金, (SELECT COUNT(*) FROM receipts WHERE status='open') AS 合わない入金`))!;
   const list = Object.entries(n).filter(([, v]) => v);
-  if (!list.length || (await tellOwner(d, '確認のお願い', `待っている仕事があります。\n\n${list.map(([k, v]) => `${k}: ${v}件`).join('\n')}\n\n管理画面で確認してください。`))) await setSetting(d, 'digest', slot);
+  if (!list.length || (await tellOwner(d, '確認のお願い', `待っている仕事があります。\n\n${list.map(([k, v]) => `${k}: ${v}件`).join('\n')}\n\n管理画面で確認してください。`))) await d.db.batch([d.db.prepare("UPDATE reports SET told=1 WHERE status='open' AND created_at<=?").bind(at), d.db.prepare('INSERT INTO settings (k,v) VALUES (?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2').bind('digest', slot)]);
 }
 
 // ---- 会話の終わりと、通報できる相手 ----
@@ -329,7 +351,8 @@ export async function dropFiles(d: Deps, keys: (string | null | undefined)[]): P
 }
 
 // ---- 退会 ----
-export const ban = (d: Deps, emailHash: string) => run(d, 'INSERT OR REPLACE INTO banned (email_hash,until) VALUES (?,?)', emailHash, d.now() + LIMITS.banDays * DAY);
+export const banning = (d: Deps, emailHash: string) => d.db.prepare('INSERT OR REPLACE INTO banned (email_hash,until) VALUES (?,?)').bind(emailHash, d.now() + LIMITS.banDays * DAY);
+export const ban = (d: Deps, emailHash: string) => banning(d, emailHash).run();
 const filesOf = async (d: Deps, id: string) => (await all<{ k: string }>(d, `SELECT file_key AS k FROM age_checks WHERE user_id=?1 AND file_key IS NOT NULL
     UNION SELECT clear_key FROM photos WHERE user_id=?1`, id)).map((f) => f.k);
 const clean = (d: Deps, id: string, files: string[]) => [
@@ -343,9 +366,11 @@ const clean = (d: Deps, id: string, files: string[]) => [
  * 退会。本人の情報はすぐに消す。会話の行だけは、印を付けて残す(論理削除)。
  * 残った人が通報できるように、番号、ニックネーム、照合用の値を7日だけ残し、housekeeping が消す。
  */
-export async function leaveUser(d: Deps, id: string): Promise<void> {
+export async function leaveUser(d: Deps, id: string): Promise<void> { const { list, files } = await leaving(d, id); await d.db.batch(list); await dropFiles(d, files); }
+/** 退会の文。ほかの操作と同じ batch に入れるときに使う。終わったら files を消す。 */
+export async function leaving(d: Deps, id: string): Promise<{ list: D1PreparedStatement[]; files: string[] }> {
   const now = d.now(), files = await filesOf(d, id);
-  await d.db.batch([
+  return { files, list: [
     ...clean(d, id, files),
     ...['payments', 'refunds'].map((t) => d.db.prepare(`UPDATE ${t} SET user_id=NULL WHERE user_id=?`).bind(id)),
     d.db.prepare('UPDATE matches SET ended_at=?2 WHERE ended_at IS NULL AND (a_id=?1 OR b_id=?1)').bind(id, now),
@@ -355,9 +380,8 @@ export async function leaveUser(d: Deps, id: string): Promise<void> {
     d.db.prepare('DELETE FROM blocks WHERE from_id=?').bind(id),
     d.db.prepare("UPDATE profiles SET area='', topics='[]', style='', times='[]', about='' WHERE user_id=?").bind(id),
     d.db.prepare(`UPDATE users SET status='left', left_at=?2, left_hash=email_hash, email_hash='left:'||id, email_enc='', gender=NULL, birth_year=NULL, age_status='none', age_checked_day=NULL,
-      queued_at=NULL, admitted_at=NULL, paid_until=NULL, suspended_at=NULL, seen_day=NULL, notified_day=NULL, terms_at=NULL, privacy_at=NULL WHERE id=?1 AND status<>'left'`).bind(id, now),
-  ]);
-  await dropFiles(d, files);
+      queued_at=NULL, admitted_at=NULL, paid_until=NULL, suspended_at=NULL, money_op='left', hidden=0, notify=0, likes_seen_at=0, created_at=?2, seen_day=NULL, notified_day=NULL, terms_at=NULL, privacy_at=NULL WHERE id=?1 AND status<>'left'`).bind(id, now),
+  ] };
 }
 /** 登録ごと、すぐに消す。18歳未満だった人に使う(会話はまだ始まっていない)。 */
 export async function eraseUser(d: Deps, id: string): Promise<void> {
