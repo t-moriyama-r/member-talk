@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
-import { cancelNext, nextPayment, openPayment, requestPayment, type Payment, type Refund } from '../billing.ts';
+import { cancelNext, leave, nextPayment, openPayment, requestPayment, type Payment, type Refund } from '../billing.ts';
 import { AREAS, docTypesFor, FIXED_MISMATCH, LIMITS, REPORT_CATEGORIES, STYLES, TIMES, TOPICS } from '../config.ts';
 import { b64, randomId } from '../crypto.ts';
 import type { AppEnv, C, Deps, User } from '../deps.ts';
@@ -15,8 +15,8 @@ export const member = new Hono<AppEnv>();
 /** 段階ごとに開ける場所。ここに無い場所は、最後の段階(ready)の人だけが使える。 */
 const ALWAYS = /^\/(home|logout|me\/leave|start\/status)$/;
 const STEP: Record<S.Stage, RegExp> = {
-  basic: /^\/start\/basic$/, profile: /^\/start\/profile$/, privacy: /^\/start\/privacy$/, age: /^\/(start\/age|me\/(pay(\/.*)?|privacy))$/,
-  age_pending: /^\/(start\/status|me\/(photo(\/delete)?|pay(\/.*)?|privacy))$/, waiting: /^\/(start\/status|me\/photo(\/delete)?|me\/edit)$/, suspended: /^\/(start\/status|me\/(pay(\/.*)?|privacy))$/, ready: /^/,
+  basic: /^\/start\/basic$/, profile: /^\/start\/profile$/, privacy: /^\/start\/privacy$/, age: /^\/(start\/age|me\/(pay(\/.*)?|privacy|contacts(\/.*)?))$/,
+  age_pending: /^\/(start\/status|me\/(photo(\/delete)?|pay(\/.*)?|privacy|contacts(\/.*)?))$/, waiting: /^\/(start\/status|me\/photo(\/delete)?|me\/edit)$/, suspended: /^\/(start\/status|me\/(pay(\/.*)?|privacy|contacts(\/.*)?))$/, ready: /^/,
 };
 const HOME: Record<S.Stage, string> = {
   basic: '/start/basic', profile: '/start/profile', privacy: '/start/privacy', age: '/start/age', age_pending: '/start/status', waiting: '/start/status', suspended: '/start/status', ready: '/search',
@@ -132,7 +132,7 @@ const addContact = async (d: Deps, me: string, email: string) => S.run(d, 'INSER
 
 member.get('/start/age', async (c) => {
   const d = c.get('deps'), f = c.get('user').gender === 'f', last = await S.one<{ status: string; reason: string | null }>(d, 'SELECT status,reason FROM age_checks WHERE user_id=? ORDER BY submitted_at DESC LIMIT 1', c.get('user').id);
-  return Bare(c, '年齢確認', <><Steps n={4} />
+  return Bare(c, '年齢確認', <><Steps n={4} /><Flash text={await S.setting(d, 'notice')} />
     <Flash bad text={last?.status === 'rejected' ? `前回の画像では確認できませんでした。理由: ${last.reason}` : last?.status === 'approved' ? '確認のため、書類の画像をもう一度送ってください。確認が終わるまで、ほかの会員には表示されません。使えなかった日数は、30日分まで、ご利用期間に足します。' : last?.status === 'expired' ? '72時間以内に確認できず、画像を消しました。お手数ですが、もう一度送ってください。' : null} />
     {last?.status === 'rejected' && FIXED_MISMATCH.includes(last.reason ?? '') ? <p class="flash">性別と生まれた年は、あとから変えられません。選び間違えたときは、<a href="/me/leave">退会</a>してから登録し直してください。</p> : null}
     <p>18歳以上であることを、書類の画像で確認します。{f ? '女性は無料でご利用いただけるため、性別も書類で確認します。' : null}</p>
@@ -166,15 +166,15 @@ member.post('/start/age', async (c) => {
 });
 
 member.get('/start/status', async (c) => {
-  const d = c.get('deps'), u = c.get('user'), stage = S.stageOf(u);
-  if (stage === 'suspended') return Bare(c, 'ご利用の停止', <Empty title="現在、ご利用を停止しています"><p>利用規約に関わる確認を行っています。お問い合わせは{cfg(c).operator.mail}へお願いします。</p><Held u={u} /><Leave /></Empty>);
+  const d = c.get('deps'), u = c.get('user'), stage = S.stageOf(u), notice = <Flash text={await S.setting(d, 'notice')} />;
+  if (stage === 'suspended') return Bare(c, 'ご利用の停止', <>{notice}<Empty title="現在、ご利用を停止しています"><p>利用規約に関わる確認を行っています。お問い合わせは{cfg(c).operator.mail}へお願いします。</p><Held u={u} /><Leave /></Empty></>);
   if (stage === 'waiting') {
     const n = (await S.one<{ n: number }>(d, `SELECT COUNT(*) AS n FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.gender='m' AND u.status='active' AND u.age_status='approved' AND u.admitted_at IS NULL AND u.queued_at<=?`, u.queued_at))!.n;
-    return Bare(c, '順番待ち', <Empty title={`あなたの順番は${n}番目です`}><p>年齢確認は終わっています。男女の人数をそろえるため、女性の会員が増えたら、登録の早い順にご案内します。準備ができたらメールでお知らせします。</p><p>お待ちの間、料金はかかりません。</p>
-      <LinkRow href="/me/edit" label="プロフィールを直す" /><LinkRow href="/me/photo" label="写真を用意する" /><Leave /></Empty>);
+    return Bare(c, '順番待ち', <>{notice}<Empty title={`あなたの順番は${n}番目です`}><p>年齢確認は終わっています。男女の人数をそろえるため、女性の会員が増えたら、登録の早い順にご案内します。準備ができたらメールでお知らせします。</p><p>お待ちの間、料金はかかりません。</p>
+      <LinkRow href="/me/edit" label="プロフィールを直す" /><LinkRow href="/me/photo" label="写真を用意する" /><Leave /></Empty></>);
   }
   if (stage !== 'age_pending') return back(c, HOME[stage]);
-  return Bare(c, '確認中', <Empty title="書類の画像を受け取りました"><p>通常24時間以内に確認し、終わったらメールでお知らせします。画像は確認のあとすぐに消します。</p><LinkRow href="/me/photo" label="待っている間に写真を用意する" /><Held u={u} /><Leave /></Empty>);
+  return Bare(c, '確認中', <>{notice}<Empty title="書類の画像を受け取りました"><p>通常24時間以内に確認し、終わったらメールでお知らせします。画像は確認のあとすぐに消します。</p><LinkRow href="/me/photo" label="待っている間に写真を用意する" /><Held u={u} /><Leave /></Empty></>);
 });
 /** 使えない間も、返金と同意の取り消しはできるようにする。 */
 const Held = ({ u }: { u: User }) => <>{u.gender === 'm' && u.admitted_at ? <LinkRow href="/me/pay" label="お支払いと返金" /> : null}{u.talk_ok ? <LinkRow href="/me/privacy" label="会話を残すことへの同意を見直す" /> : null}</>;
@@ -523,11 +523,9 @@ member.get('/me/leave', async (c) => {
 member.post('/me/leave', async (c) => {
   const d = c.get('deps');
   if (!(await c.req.parseBody()).sure) return back(c, '/me/leave');
-  const u = c.get('user'); await cancelNext(d, u.id); // 始まる前の分は、返金の手続きに移す
-  const ask = await S.one<{ id: string }>(d, 'SELECT id FROM refunds WHERE user_id=? AND sent_at IS NULL AND done_at IS NULL LIMIT 1', u.id);
-  if (ask) await S.notifyMail(d, u, 'お手続きのお願い', `返金の手続きがあります。次の画面から、返金先を送ってください。\n\n${new URL(`/refund/${ask.id}`, c.req.url).href}`);
+  const u = c.get('user'), link = (id: string) => new URL(`/refund/${id}`, c.req.url).href;
   if (u.status === 'suspended') await S.ban(d, u.email_hash); // 停止を、退会と登録し直しで逃れさせない
-  await S.leaveUser(d, u.id);
+  const { asks, mailed } = await leave(d, u.id, link);
   d.session.clear(c); d.session.remember?.(c, null);
-  return c.html(<Page config={cfg(c)}><Head title="退会しました" /><main class="pad"><Empty title="退会の手続きが終わりました"><p>プロフィール、写真、メールアドレスを消しました。ご利用ありがとうございました。</p>{ask ? <><p>返金があります。退会したので、この画面を閉じる前に返金先を送ってください。同じ番地をメールでも送りました。</p><a class="btn" href={`/refund/${ask.id}`}>返金先を送る</a></> : null}</Empty></main></Page>);
+  return c.html(<Page config={cfg(c)}><Head title="退会しました" /><main class="pad"><Empty title="退会の手続きが終わりました"><p>プロフィール、写真、メールアドレスを消しました。ご利用ありがとうございました。</p>{asks.length ? <><p>返金があります。退会したので、この画面を閉じる前に返金先を送ってください。{mailed ? '同じ番地をメールでも送りました。' : 'メールは送れませんでした。あとで送るときは、次の番地を控えてください。'}</p>{asks.map((x) => <p><a class="btn" href={`/refund/${x.id}`}>{yen(x.amount)}の返金先を送る</a>{mailed ? null : <small class="no">{link(x.id)}</small>}</p>)}</> : null}</Empty></main></Page>);
 });

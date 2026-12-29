@@ -1,7 +1,8 @@
 import { DAY, LIMITS } from './config.ts';
-import { DUE } from './billing.ts';
+import { ASK, DUE } from './billing.ts';
+import { randomId } from './crypto.ts';
 import type { Deps, User } from './deps.ts';
-import { all, counts, dropFiles, dropLater, notifyMail, run, setSetting, tellDigest, tellReports, trySend } from './store.ts';
+import { all, counts, dropFiles, dropLater, notifyMail, run, setSetting, setting, tellDigest, tellReports, trySend } from './store.ts';
 import { jstDay } from './util.ts';
 
 /** SQL: 期限の案内を送ってよい人。?1 はいま、?2 は7日 */
@@ -55,16 +56,24 @@ export async function housekeeping(d: Deps): Promise<void> {
     d.db.prepare("UPDATE blocks SET to_id=NULL WHERE to_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
     d.db.prepare("UPDATE reports SET target_id=NULL WHERE target_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
     // 返金先は、返金が済まなくても決めた日数で消す
-    d.db.prepare("UPDATE refunds SET bank_enc=NULL, sent_at=NULL WHERE done_at IS NULL AND sent_at<? AND payment_id IN (SELECT id FROM payments WHERE status='refunding')").bind(now - LIMITS.refundKeepDays * DAY), // 取りやめた分は、もう一度書いてもらえるように依頼を残す
     d.db.prepare("DELETE FROM refunds WHERE ((sent_at IS NULL AND created_at<?1) OR (done_at IS NULL AND sent_at<?2) OR done_at<?3) AND NOT (done_at IS NULL AND payment_id IS NOT NULL AND payment_id IN (SELECT id FROM payments WHERE status='refunding'))").bind(now - LIMITS.refundFormDays * DAY, now - LIMITS.refundKeepDays * DAY, now - 365 * DAY),
-    // お金の記録は、帳簿の保存期間のあとに消す。入金のなかった申込みは1年で消す
-    d.db.prepare("DELETE FROM payments WHERE requested_at<?1 OR (status IN ('expired','cancelled') AND requested_at<?2)").bind(now - LIMITS.ledgerDays * DAY, now - 365 * DAY),
-    d.db.prepare('DELETE FROM receipts WHERE created_at<?').bind(now - LIMITS.ledgerDays * DAY),
     d.db.prepare('DELETE FROM outbox WHERE at<?').bind(now - 3 * DAY),
     d.db.prepare('DELETE FROM usage WHERE day<?').bind(jstDay(now - 60 * DAY)),
     d.db.prepare('DELETE FROM mail_days WHERE day<?').bind(jstDay(now - 60 * DAY)),
     d.db.prepare('DELETE FROM member_usage WHERE day<?').bind(jstDay(now - 2 * DAY)),
     d.db.prepare('DELETE FROM audit_log WHERE at<?').bind(now - 365 * DAY),
+  ]);
+
+  // 取りやめた分の返金先も、同じ日数で消す。返金はまだなので、もう一度書いてもらう
+  for (const x of await all<{ id: string; user_id: string | null; email_enc: string | null }>(d, "SELECT r.id, r.user_id, u.email_enc FROM refunds r JOIN payments p ON p.id=r.payment_id AND p.status='refunding' LEFT JOIN users u ON u.id=r.user_id WHERE r.done_at IS NULL AND r.sent_at<? LIMIT 5", now - LIMITS.refundKeepDays * DAY)) {
+    await run(d, 'UPDATE refunds SET id=?2, bank_enc=NULL, sent_at=NULL WHERE id=?1', x.id, x.user_id ? randomId() : x.id); // 退会した人には新しい番地を伝えられないので、前の番地のままにする
+    if (x.user_id && x.email_enc) await notifyMail(d, { id: x.user_id, email_enc: x.email_enc }, 'お手続きのお願い', ASK);
+  }
+  // お金の記録は、帳簿の保存期間のあとに消す。入金のなかった申込みは1年で消す。表を端から読むので、1日に1回だけ行う
+  if ((await setting(d, 'daily')) !== today) await d.db.batch([
+    d.db.prepare("DELETE FROM payments WHERE requested_at<?1 OR (status IN ('expired','cancelled') AND requested_at<?2)").bind(now - LIMITS.ledgerDays * DAY, now - 365 * DAY),
+    d.db.prepare('DELETE FROM receipts WHERE created_at<?').bind(now - LIMITS.ledgerDays * DAY),
+    d.db.prepare("INSERT INTO settings (k,v) VALUES ('daily',?1) ON CONFLICT(k) DO UPDATE SET v=?1").bind(today),
   ]);
 
   await tellReports(d);

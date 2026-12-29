@@ -45,7 +45,7 @@ export const LIMITS = {
   endedTalkDays: 7,
   keptTalkDays: 365,     // 二人とも同意した会話を残す日数(仮)。会話が終わってから数える
   ownerNoticeMinutes: 10, // 通報の知らせを続けて送る間隔(仮)
-  ownerReportsPerDay: { urgent: 3, other: 3 }, // 1日に送る、通報の知らせの数。急ぐもの(18歳未満など)は別に数える。超えた分は、まとめの知らせに入る(仮)
+  ownerReportsPerDay: { urgent: 5, other: 3 }, // 1日に送る、通報の知らせの数。急ぐもの(18歳未満など)は別に数える。超えた分は、まとめの知らせに入る(仮)
   ownerDigestHours: [9, 18], // 書類や入金の知らせをまとめて送る時刻(日本時間、仮)
   // メールは1日100通までの無料枠を、用途ごとに分けて使う(仮)。残りの10通は運営への知らせに使う。会員のログインの分は、ほかの用途に使わせない
   mailsPerDay: 90,

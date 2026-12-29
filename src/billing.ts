@@ -1,7 +1,7 @@
 import { DAY, LIMITS } from './config.ts';
 import { randomId } from './crypto.ts';
 import type { Deps, User } from './deps.ts';
-import { all, notifyMail, one, run, userById } from './store.ts';
+import { all, dropFiles, leaving, notifyMail, one, run, trySend, userById } from './store.ts';
 import { dayLabel, jstDay, yen } from './util.ts';
 
 export interface Payment {
@@ -36,8 +36,11 @@ export async function locked<T>(d: Deps, userId: string, work: (u: User) => Prom
     const u = await userById(d, userId); if (!u || u.status === 'left') return null;
     const { list, out } = await work(u); if (!list.length) return out;
     // money_op は空にできない列。読んだときと違えば、この文が失敗し、batch 全体が取り消される
-    try { await d.db.batch([d.db.prepare('UPDATE users SET money_op=CASE WHEN money_op=?2 THEN ?3 END WHERE id=?1').bind(u.id, u.money_op, randomId()), ...list]); return out; } catch (e) {
-      if (i >= 4 || (await userById(d, userId))?.money_op === u.money_op) throw e; // ほかの操作が入ったせいでなければ、そのまま伝える
+    const op = randomId();
+    try { await d.db.batch([d.db.prepare('UPDATE users SET money_op=CASE WHEN money_op=?2 THEN ?3 END WHERE id=?1').bind(u.id, u.money_op, op), ...list]); return out; } catch (e) {
+      const v = await userById(d, userId);
+      if (v?.money_op === op) return out; // 書き込みは終わっていて、答えだけが届かなかった
+      if (i >= 4 || v?.money_op === u.money_op) throw e; // ほかの操作が入ったせいでなければ、そのまま伝える
     }
   }
 }
@@ -47,7 +50,7 @@ export type Confirm = { ok: true } | { ok: false; reason: string; again?: boolea
 const no = (reason: string, again?: boolean): { list: []; out: Confirm } => ({ list: [], out: { ok: false, reason, ...(again && { again }) } });
 /** 同じ日の、同じ入金の記録がもうあるか。番号の分からない入金とも比べる。 */
 const twin = (d: Deps, day: string, amount: number, who: string | null) => one(d, `SELECT 1 FROM payments WHERE received_day=?1 AND (member_no=?3 OR (?3 IS NULL AND amount=?2))
-  UNION ALL SELECT 1 FROM receipts WHERE day=?1 AND amount=?2 AND status<>'used' AND (member_no IS NULL OR ?3 IS NULL OR member_no=?3) LIMIT 1`, day, amount, who);
+  UNION ALL SELECT 1 FROM receipts WHERE day=?1 AND amount=?2 AND (member_no IS NULL OR ?3 IS NULL OR member_no=?3) LIMIT 1`, day, amount, who);
 const realDay = (d: Deps, day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && new Date(day + 'T00:00:00Z').toJSON()?.slice(0, 10) === day && day <= jstDay(d.now());
 const partsOf = (d: Deps, memberNo: string) => all<{ id: string; day: string; amount: number }>(d, "SELECT id,day,amount FROM receipts WHERE member_no=? AND status='open' AND NOT EXISTS (SELECT 1 FROM refunds f WHERE f.receipt_id=receipts.id AND f.done_at IS NULL)", memberNo);
 
@@ -157,26 +160,50 @@ async function sourceOf(d: Deps, s: Source): Promise<{ amount: number; member_no
 const badAmount = (n: number, max: number) => (!Number.isInteger(n) || n <= 0 ? '返金する金額を入れてください。' : n > max ? `返金は、受け取った${yen(max)}までです。` : null);
 const key = (s: Source) => ('payment' in s ? [s.payment, null] : [null, s.receipt]) as [string | null, string | null];
 
+/** 返金の依頼を作る文。まだ始まっていない分なら、その場で使えなくする(使ってから全額を返すことにならないように)。前の依頼があれば、番地を新しくする。 */
+async function claim(d: Deps, u: User | null, p: Payment | null, rid: string | null, no: string | null, amount: number): Promise<{ id: string; list: D1PreparedStatement[] }> {
+  const id = randomId(), cut = u && p?.status === 'confirmed' && p.period_start! > (u.suspended_at ?? d.now());
+  return { id, list: [
+    ...(cut ? [...(await replan(d, u.id, d.now(), p.id)).list, d.db.prepare("UPDATE payments SET status='refunding' WHERE id=?").bind(p.id)] : []),
+    d.db.prepare('DELETE FROM refunds WHERE done_at IS NULL AND (payment_id=?1 OR receipt_id=?2)').bind(p?.id ?? null, rid),
+    d.db.prepare('INSERT INTO refunds (id,payment_id,receipt_id,user_id,member_no,amount,created_at) VALUES (?,?,?,?,?,?,?)').bind(id, p?.id ?? null, rid, u?.id ?? null, no, amount, d.now()),
+  ] };
+}
 /** 返金先を聞く。会員にはメールで知らせ、退会した人には、口座を書く画面の番地を運営が返信で伝える。 */
 export async function askRefund(d: Deps, s: Source, amount: number): Promise<{ ok: true; id: string } | { ok: false; reason: string }> {
-  const x = await sourceOf(d, s), bad = x ? badAmount(amount, x.amount) : '返金できる記録がありません。';
-  if (!x || bad) return { ok: false, reason: bad! };
-  const [pid, rid] = key(s), now = d.now();
-  // 前に聞いた分があれば、新しい番地に替える。古い番地は使えなくなる
-  await d.db.batch([d.db.prepare('DELETE FROM refunds WHERE done_at IS NULL AND (payment_id=?1 OR receipt_id=?2)').bind(pid, rid),
-    d.db.prepare('INSERT INTO refunds (id,payment_id,receipt_id,user_id,member_no,amount,created_at) VALUES (?,?,?,?,?,?,?)').bind(randomId(), pid, rid, x.user_id, x.member_no, amount, now)]);
-  const f = (await one<{ id: string }>(d, 'SELECT id FROM refunds WHERE done_at IS NULL AND (payment_id=?1 OR receipt_id=?2)', pid, rid))!;
-  const u = x.user_id ? await userById(d, x.user_id) : null;
-  if (u) await notifyMail(d, u, 'お手続きのお願い', '返金の手続きがあります。ログインして「お支払い」の画面から、返金先を送ってください。');
-  return { ok: true, id: f.id };
+  type R = { ok: true; id: string } | { ok: false; reason: string };
+  const work = async (u: User | null): Promise<{ list: D1PreparedStatement[]; out: R }> => {
+    const x = await sourceOf(d, s), bad = x ? badAmount(amount, x.amount) : '返金できる記録がありません。'; if (!x || bad) return { list: [], out: { ok: false, reason: bad! } };
+    const { id, list } = await claim(d, u, x.p, key(s)[1], x.member_no, amount); return { list, out: { ok: true, id } };
+  };
+  const owner = (await sourceOf(d, s))?.user_id; let r = owner ? await locked(d, owner, work) : null;
+  if (!r) { const w = await work(null); if (w.list.length) await d.db.batch(w.list); r = w.out; }
+  const u = r.ok && owner ? await userById(d, owner) : null;
+  if (u && u.status !== 'left') await notifyMail(d, u, 'お手続きのお願い', ASK);
+  return r;
 }
-/** 本人が、始まる前の分を取りやめる。その分はすぐに使えなくなり、全額の返金を待つ。返すのは、口座を書く画面の番地。 */
+export const ASK = '返金の手続きがあります。ログインして「お支払い」の画面から、返金先を送ってください。';
+/** 本人が、始まる前の分を取りやめる。全額の返金を待つ。返すのは、口座を書く画面の番地。 */
 export const cancelNext = (d: Deps, userId: string) => locked<string | null>(d, userId, async (u) => {
   const p = await nextPayment(d, u); if (!p) return { list: [], out: null };
-  const id = randomId();
-  return { out: id, list: [...(await replan(d, u.id, d.now(), p.id)).list, d.db.prepare("UPDATE payments SET status='refunding' WHERE id=?").bind(p.id), d.db.prepare('DELETE FROM refunds WHERE done_at IS NULL AND payment_id=?').bind(p.id),
-    d.db.prepare('INSERT INTO refunds (id,payment_id,user_id,member_no,amount,created_at) VALUES (?,?,?,?,?,?)').bind(id, p.id, u.id, u.member_no, p.amount, d.now())] };
+  const { id, list } = await claim(d, u, p, null, u.member_no, p.amount); return { list, out: id };
 });
+/**
+ * 本人の退会。始まる前の分は、同じ処理の中で返金の手続きに移す。
+ * 返すのは、返金先をまだ書いていない依頼の番地と、それをメールで送れたかどうか。
+ */
+export async function leave(d: Deps, userId: string, link: (id: string) => string): Promise<{ asks: { id: string; amount: number }[]; mailed: boolean }> {
+  const r = await locked(d, userId, async (u) => {
+    const p = await nextPayment(d, u), c = p && (await claim(d, u, p, null, u.member_no, p.amount)), { list, files } = await leaving(d, u.id);
+    const asks = (await all<{ id: string; amount: number; payment_id: string | null }>(d, 'SELECT id,amount,payment_id FROM refunds WHERE user_id=? AND sent_at IS NULL AND done_at IS NULL ORDER BY created_at', u.id)).filter((x) => !p || x.payment_id !== p.id);
+    return { out: { u, files, asks: [...asks, ...(c ? [{ id: c.id, amount: p.amount }] : [])] }, list: [...(c?.list ?? []), ...list] };
+  });
+  if (!r) return { asks: [], mailed: false };
+  await dropFiles(d, r.files);
+  // 退会したあとは送り直せないので、送れたかどうかを画面で伝える
+  const mailed = !!r.asks.length && (await trySend(d, r.u, 'お手続きのお願い', `返金の手続きがあります。次の画面から、返金先を送ってください。\n\n${r.asks.map((x) => `${yen(x.amount)}\n${link(x.id)}`).join('\n\n')}`, 'other')) === 'sent';
+  return { asks: r.asks, mailed };
+}
 /** 口座を書く画面。開けるのは、まだ書かれていないものだけ。本人が取りやめた分は、返金が済むまで期限をつけない。 */
 export const openRefund = (d: Deps, id: string) => one<Refund>(d, 'SELECT * FROM refunds WHERE id=? AND sent_at IS NULL AND done_at IS NULL AND (created_at>? OR payment_id IN (SELECT id FROM payments WHERE status=\'refunding\'))', id, d.now() - LIMITS.refundFormDays * DAY);
 export async function sendBank(d: Deps, id: string, bank: string[]): Promise<boolean> {
