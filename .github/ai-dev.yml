@@ -1,0 +1,7 @@
+run:
+  - manual
+max_per_day: 10
+merge: auto
+reviewer: claude
+review_rounds: 3
+record: none

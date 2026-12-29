@@ -1,0 +1,25 @@
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node scripts/check-secrets.mjs
+      - name: 型、テスト、公開版の検査
+        run: |
+          if [ ! -f package.json ]; then echo "アプリはまだ入っていない"; exit 0; fi
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run check:release
+          npm audit --audit-level=high
