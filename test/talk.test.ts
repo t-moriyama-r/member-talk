@@ -38,7 +38,7 @@ test('TC-124 相手が退会しても、7日以内なら会話を添えて通報
 });
 test('TC-125 ブロックは、相手が退会して登録し直しても続く。登録し直したことも分からない', async () => {
   const k = await kit(), f = await k.person('f'), m = await k.person('m', { nickname: 'もとの名前' }); await f.req(`/u/${m.id}/block`, {}); await m.req('/me/leave', { sure: '1' }); k.tick(8 * k.DAY); await housekeeping(k.deps()); const list = (await f.req('/me/blocks')).text; assert.match(list, /もとの名前/);
-  const n = await k.login(m.email); await n.req('/start/basic', { gender: '男性', birth_year: '1988', adult: '1', married: '1', terms: '1' }); await n.req('/start/profile', { nickname: '新しい名前', area: '23区 西部', style: 'まずはメッセージから' }); await n.req('/start/privacy', {}); k.e.db.prepare("UPDATE users SET age_status='approved', admitted_at=1 WHERE id=?").run(n.id); assert.notEqual(n.id, m.id);
+  const n = await k.login(m.email); await n.req('/start/basic', { gender: '男性', birth_year: '1988', adult: '1', married: '1', terms: '1', scan: '1' }); await n.req('/start/profile', { nickname: '新しい名前', area: '23区 西部', style: 'まずはメッセージから' }); await n.req('/start/privacy', {}); k.e.db.prepare("UPDATE users SET age_status='approved', admitted_at=1 WHERE id=?").run(n.id); assert.notEqual(n.id, m.id);
   assert.equal((await n.req(`/u/${f.id}`)).status, 403); assert.equal((await f.req(`/u/${n.id}`)).status, 403); assert.ok(!(await n.req('/search')).text.includes(f.id)); assert.equal((await f.req('/me/blocks')).text, list);
   await f.req(`/me/blocks/${k.q('SELECT id FROM blocks')[0].id}/delete`, {}); assert.equal((await n.req(`/u/${f.id}`)).status, 200, '取り消すと見える');
 });

@@ -89,7 +89,7 @@ export async function housekeeping(d: Deps): Promise<void> {
   const people = await all<User>(d, `SELECT u.* FROM users u WHERE u.notify=1 AND u.status='active' AND u.age_status='approved'
     AND (u.gender='f' OR u.admitted_at IS NOT NULL) AND COALESCE(u.notified_day,'')<?1 AND COALESCE(u.seen_day,'')<?1
     AND (EXISTS (SELECT 1 FROM likes l JOIN users x ON x.id=l.from_id WHERE l.to_id=u.id AND l.created_at>u.likes_seen_at AND x.status='active'
-          AND NOT EXISTS (SELECT 1 FROM likes k WHERE k.from_id=u.id AND k.to_id=l.from_id)
+          AND NOT EXISTS (SELECT 1 FROM likes k WHERE k.from_id=u.id AND k.to_id=l.from_id) AND NOT EXISTS (SELECT 1 FROM passes z WHERE z.from_id=u.id AND z.to_id=l.from_id)
           AND NOT EXISTS (SELECT 1 FROM hidden_contacts h WHERE h.user_id=x.id AND h.email_hash=u.email_hash)
           AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=u.id AND b.to_hash=x.email_hash) OR (b.from_id=x.id AND b.to_hash=u.email_hash)))
       OR EXISTS (SELECT 1 FROM matches m JOIN users x ON x.id=m.last_sender
