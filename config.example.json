@@ -1,0 +1,7 @@
+{
+  "serviceName": "ひといき",
+  "turnstileSiteKey": "",
+  "bank": { "name": "PayPay銀行", "branch": "", "type": "普通", "number": "", "holder": "" },
+  "operator": { "name": "", "address": "", "tel": "", "mail": "" },
+  "done": { "policeFiling": "", "telecomFiling": "", "legalReview": "" }
+}
