@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
   queued_at INTEGER,                   -- 男性が順番待ちに入った時刻
   admitted_at INTEGER,                 -- 男性を案内した時刻
   paid_until INTEGER,
-  suspended_at INTEGER,                -- 利用を止めた時刻。違反なく再開するとき、止めた日数を期間に足す
+  suspended_at INTEGER,                -- 利用を止めた時刻か、書類の出し直しを頼んだ時刻。違反がなかったとき、使えなかった日数を期間に足す
   hidden INTEGER NOT NULL DEFAULT 0,   -- 1: いいねした相手とマッチした相手にだけ表示
   notify INTEGER NOT NULL DEFAULT 1,
   notified_day TEXT,
@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS reports (
   evidence TEXT,                       -- 通報した人が添えると選んだ会話だけ。本文は暗号化したまま写す
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
   action TEXT,
+  told INTEGER NOT NULL DEFAULT 0,     -- 1: 運営にメールで知らせた
   created_at INTEGER NOT NULL,
   closed_at INTEGER
 );

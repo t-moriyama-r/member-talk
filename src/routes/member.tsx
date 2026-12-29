@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { askRefund, nextPayment, openPayment, requestPayment, type Payment, type Refund } from '../billing.ts';
-import { AREAS, docTypesFor, GENDER_MISMATCH, LIMITS, REPORT_CATEGORIES, STYLES, TIMES, TOPICS } from '../config.ts';
+import { AREAS, docTypesFor, FIXED_MISMATCH, LIMITS, REPORT_CATEGORIES, STYLES, TIMES, TOPICS } from '../config.ts';
 import { b64, randomId } from '../crypto.ts';
 import type { AppEnv, C, Deps, User } from '../deps.ts';
 import { checkJpeg } from '../images.ts';
@@ -132,8 +132,8 @@ const addContact = async (d: Deps, me: string, email: string) => S.run(d, 'INSER
 member.get('/start/age', async (c) => {
   const d = c.get('deps'), f = c.get('user').gender === 'f', last = await S.one<{ status: string; reason: string | null }>(d, 'SELECT status,reason FROM age_checks WHERE user_id=? ORDER BY submitted_at DESC LIMIT 1', c.get('user').id);
   return Bare(c, '年齢確認', <><Steps n={4} />
-    <Flash bad text={last?.status === 'rejected' ? `前回の画像では確認できませんでした。理由: ${last.reason}` : last?.status === 'expired' ? '72時間以内に確認できず、画像を消しました。お手数ですが、もう一度送ってください。' : null} />
-    {last?.status === 'rejected' && last.reason === GENDER_MISMATCH ? <p class="flash">性別はあとから変えられません。選び間違えたときは、<a href="/me/leave">退会</a>してから登録し直してください。</p> : null}
+    <Flash bad text={last?.status === 'rejected' ? `前回の画像では確認できませんでした。理由: ${last.reason}` : last?.status === 'approved' ? '確認のため、書類の画像をもう一度送ってください。確認が終わるまで、ほかの会員には表示されません。使えなかった日数は、ご利用期間に足します。' : last?.status === 'expired' ? '72時間以内に確認できず、画像を消しました。お手数ですが、もう一度送ってください。' : null} />
+    {last?.status === 'rejected' && FIXED_MISMATCH.includes(last.reason ?? '') ? <p class="flash">性別と生まれた年は、あとから変えられません。選び間違えたときは、<a href="/me/leave">退会</a>してから登録し直してください。</p> : null}
     <p>18歳以上であることを、書類の画像で確認します。{f ? '女性は無料でご利用いただけるため、性別も書類で確認します。' : null}</p>
     <div class="docguide"><div><h3>見えるようにする</h3><ul><li>生年月日</li><li>書類の名前</li><li>発行元</li>{f ? <li>性別</li> : null}</ul></div><div><h3>隠す</h3><ul><li>氏名と住所</li><li>顔写真</li><li>書類の番号</li></ul></div></div>
     <form class="form" data-mask="/start/age">
@@ -276,6 +276,8 @@ member.post('/u/:id/report', async (c) => {
   await S.run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,match_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
     id, u.id, r.id, r.member_no, r.email_hash, cat, detail ? await d.keys.seal('report:' + id, detail) : null, talk ? JSON.stringify(talk) : null, talk ? r.match_id : null, d.now());
   if (f.block) await S.block(d, u.id, r);
+  const tell = S.tellReports(d).catch(() => console.error('report notice failed')); // 送れなければ、定期処理がもう一度送る
+  if (d.later) d.later(tell); else await tell;
   return Bare(c, '通報しました', <Empty title="通報を受け付けました"><p>24時間以内に確認します。ご協力ありがとうございます。</p><a class="btn line" href="/search">さがすに戻る</a></Empty>);
 });
 member.post('/u/:id/block', async (c) => {
