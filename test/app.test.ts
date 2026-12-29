@@ -17,13 +17,13 @@ test('TC-01 登録: 途中の人は次の手順にだけ進め、相手さがし
 });
 test('TC-02 登録: 18歳未満の年と、確認もれは受け付けない', async () => {
   const k = await kit(), p = await k.person('f', { upto: 'basic' });
-  assert.equal((await p.req('/start/basic', { gender: '女性', birth_year: '2010', adult: '1', married: '1', terms: '1' })).status, 400);
-  assert.equal((await p.req('/start/basic', { gender: '女性', birth_year: '1990', adult: '1', terms: '1' })).status, 400);
+  assert.equal((await p.req('/start/basic', { gender: '女性', birth_year: '2010', adult: '1', married: '1', terms: '1', scan: '1' })).status, 400);
+  assert.equal((await p.req('/start/basic', { gender: '女性', birth_year: '1990', adult: '1', terms: '1', scan: '1' })).status, 400);
   assert.equal(p.row().gender, null);
 });
 test('TC-03 性別はあとから変えられない(男性が無料にすり替えられない)', async () => {
   const k = await kit(), p = await k.person('m', { upto: 'profile' });
-  await p.req('/start/basic', { gender: '女性', birth_year: '1990', adult: '1', married: '1', terms: '1' });
+  await p.req('/start/basic', { gender: '女性', birth_year: '1990', adult: '1', married: '1', terms: '1', scan: '1' });
   assert.equal(p.row().gender, 'm');
 });
 test('TC-04 確認コード: 5回まちがえると正しい番号も通らない。期限は10分。1回しか使えない', async () => {

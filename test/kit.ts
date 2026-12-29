@@ -45,7 +45,7 @@ export async function kit() {
   async function person(g: 'f' | 'm', o: { nickname?: string; area?: string; year?: number; upto?: 'basic' | 'profile' | 'privacy' | 'age' | 'approved' | 'ready'; about?: string } = {}) {
     const i = ++n, p = await login(`p${i}@example.test`), upto = o.upto ?? 'ready';
     if (upto === 'basic') return p;
-    await p.req('/start/basic', { gender: g === 'f' ? '女性' : '男性', birth_year: String(o.year ?? 1988), adult: '1', married: '1', terms: '1' }); if (upto === 'profile') return p;
+    await p.req('/start/basic', { gender: g === 'f' ? '女性' : '男性', birth_year: String(o.year ?? 1988), adult: '1', married: '1', terms: '1', scan: '1' }); if (upto === 'profile') return p;
     await p.req('/start/profile', { nickname: o.nickname ?? `会員${i}`, area: o.area ?? '23区 西部', style: 'まずはメッセージから', topics: ['雑談'], about: o.about ?? 'よろしくお願いします' });
     await p.req('/start/privacy', {}); if (upto === 'privacy') return p;
     await p.req('/start/age', { doc_type: g === 'f' ? 'マイナンバーカード(表面)' : '運転免許証', covered: '1', image: jpeg() }); if (upto === 'age') return p;
@@ -64,4 +64,4 @@ export type Kit = Awaited<ReturnType<typeof kit>>;
 
 /** 公開版の入口を開くのに要る値。どれか1つを欠くと「準備中」になる */
 export const readyEnv = { APP_SECRET: 'x'.repeat(40), ACCESS_TEAM_DOMAIN: 't.cloudflareaccess.com', ACCESS_AUD: 'aud1', RESEND_API_KEY: 'k', MAIL_FROM: 'no-reply@app.test', ALERT_MAIL: 'owner@app.test', TURNSTILE_SECRET: 's', OPEN: '1',
-  CONFIG_JSON: JSON.stringify({ turnstileSiteKey: 'site', bank: { branch: '本店', number: '0000000', holder: 'サンドボックス' }, operator: { name: '見本 太郎', address: '架空県見本市1-2-3', tel: '000-0000-0000', mail: 'owner@app.test' }, done: { legalReview: '2027-02-01', policeFiling: '2027-02-01', telecomFiling: '2027-02-01' } }) };
+  CONFIG_JSON: JSON.stringify({ turnstileSiteKey: 'site', bank: { branch: '本店', number: '0000000', holder: 'サンドボックス' }, operator: { name: '見本 太郎', address: '架空県見本市1-2-3', tel: '000-0000-0000', mail: 'owner@app.test' }, done: { legalReview: '2026-12-01', policeFiling: '2026-12-01', telecomFiling: '2026-12-01' } }) };

@@ -192,7 +192,7 @@ admin.get('/reports/:id', async (c) => {
   // 暗号を解くのは1ページ分だけ。新しいほうから出す
   const per = LIMITS.messagesPerPage, pages = all ? Math.ceil(all.list.length / per) : 0, page = Math.min(Math.max(1, Number(c.req.query('p')) || 1), pages || 1), end = all ? all.list.length - (page - 1) * per : 0;
   const ev = all && (await Promise.all(all.list.slice(Math.max(0, end - per), end).map(async (m) => ({ by: m.by, at: m.at, text: await d.keys.open('msg:' + all.match, m.body) }))));
-  if (ev) await S.audit(d, c.get('admin'), '通報に添えられた会話を開いた', r.target_no);
+  await S.audit(d, c.get('admin'), ev ? '通報に添えられた会話を開いた' : '通報を開いた', r.target_no);
   const past = (await S.one<{ n: number }>(d, 'SELECT COUNT(*) AS n FROM reports WHERE target_no=? AND id<>?', r.target_no, r.id))!.n;
   return Shell(c, '/admin/reports', r.category, <>
     <Rows rows={[['通報された会員', <a href={`/admin/member?no=${r.target_no}`}>{r.target_no}</a>], ['ほかの通報', `${past}件`], ['届いた時刻', dateTimeLabel(r.created_at)], ['くわしい内容', detail ?? 'なし'], ['状態', r.status === 'open' ? '未対応' : `${r.action}(${dayLabel(r.closed_at!)})`]]} />

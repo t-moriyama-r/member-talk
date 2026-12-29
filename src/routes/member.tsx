@@ -72,7 +72,8 @@ const BasicForm = (c: C, bad?: string) => {
       <p class="note">ほかの会員には「30代後半」のように見えます。月日は聞きません。</p>
       <label class="agree"><input type="checkbox" name="adult" value="1" required /><span>18歳以上です</span></label>
       <label class="agree"><input type="checkbox" name="married" value="1" required /><span>結婚していて、東京で暮らしています</span></label>
-      <label class="agree"><input type="checkbox" name="terms" value="1" required /><span><a href="/terms">利用規約</a>と<a href="/privacy">プライバシーポリシー</a>に同意します。メッセージは送信のときに機械で判定されます</span></label>
+      <label class="agree"><input type="checkbox" name="terms" value="1" required /><span><a href="/terms">利用規約</a>と<a href="/privacy">プライバシーポリシー</a>に同意します</span></label>
+      <label class="agree"><input type="checkbox" name="scan" value="1" required /><span>メッセージを送るときに、禁止する内容がないかを機械で判定することに同意します。人が読むことはなく、止めた文は保存しません</span></label>
       <button class="btn wide">次へ</button>
     </form></>, { status: bad ? 400 : 200 });
 };
@@ -81,7 +82,7 @@ member.post('/start/basic', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), y = Number(f.birth_year), now = jstYear(d.now());
   const g = f.gender === '女性' ? 'f' : f.gender === '男性' ? 'm' : null;
   if (!g || !Number.isInteger(y) || y > now - 18 || y < now - 100) return BasicForm(c, '性別と、生まれた年を選んでください。');
-  if (!f.adult || !f.married || !f.terms) return BasicForm(c, '3つの項目を確認してください。');
+  if (!f.adult || !f.married || !f.terms || !f.scan) return BasicForm(c, '4つの項目を確認してください。');
   await S.run(d, 'UPDATE users SET gender=?, birth_year=?, terms_at=? WHERE id=? AND gender IS NULL', g, y, d.now(), c.get('user').id);
   return back(c, '/start/profile');
 });
@@ -493,7 +494,7 @@ member.get('/me/pay', async (c) => {
       <ul class="notes"><li>入金を確認したら、24時間以内に使えるようにし、メールでお知らせします。</li><li>通帳や明細には、口座名義が残ります。家族と共有している口座からの振込にはご注意ください。</li><li>振込手数料はご負担ください。</li></ul>
       <form method="post" action="/me/pay/cancel" data-confirm="申込みを取り消します。すでに振り込んだ場合は、取り消さずにお待ちください。"><button class="btn line wide">申込みを取り消す</button></form></>
       : next ? <><h2>次の期間</h2><p>{dayLabel(next.period_start!)}から{dayLabel(next.period_end!)}までの分も支払い済みです。先に払えるのは、次の1回分までです。</p>{asks.some((x) => x.payment_id === next.id) ? null : <form method="post" action="/me/pay/refund" data-confirm="始まっていない分を取りやめ、全額の返金を頼みます。"><button class="btn line wide">始まっていない分の返金を頼む</button></form>}</>
-      : <><div class="offer"><b>{yen(cf.price)}</b><span>{cf.periodDays}日間・税込</span></div><Rows rows={[['できること', 'マッチした相手とのメッセージ'], ['支払い方法', `銀行振込の前払い(申込みから${LIMITS.paymentWaitDays}日以内)`], ['自動更新', 'なし。期限が来ると終わります'], ['始まる日', '入金を確認した日'], ['返金', '始まる前は全額。運営の都合で止めたときは残りの日数分。ご都合による途中の終了では返金しません']]} />
+      : <><div class="offer"><b>{yen(cf.price)}</b><span>{cf.periodDays}日間・税込</span></div><Rows rows={[['できること', 'マッチした相手とのメッセージ'], ['支払い方法', `銀行振込の前払い(申込みから${LIMITS.paymentWaitDays}日以内)`], ['自動更新', 'なし。期限が来ると終わります'], ['始まる日', '入金を確認した日。残りがあるときは、その続きから'], ['取り消し', '振り込む前なら、この画面からいつでもできます'], ['返金', '始まる前は全額。運営の都合で終えるときは残りの日数分。ご都合による途中の終了と、違反による強制退会では返金しません']]} />
         <form method="post" action="/me/pay"><button class="btn wide">{yen(cf.price)}で申し込む</button></form><p class="note">申し込むと、振込先を表示します。まだ支払いは発生しません。<a href="/law">特定商取引法に基づく表示</a></p></>}
     {past.length ? <><h2>これまでのお支払い</h2><ul class="plain">{past.map((p) => <li><span>{p.received_day?.replaceAll('-', '/')}<small>{p.status === 'refunded' ? '返金済み' : `${dayLabel(p.period_start!)}〜${dayLabel(p.period_end!)}`}</small></span><b>{yen(p.amount)}</b></li>)}</ul></> : null}</>, { back: '/me' });
 });

@@ -202,7 +202,7 @@ export async function sendMessage(d: Deps, me: string, matchId: string, text: st
 export async function badges(d: Deps, u: User): Promise<{ likes: number; talk: number }> {
   const r = await one<{ likes: number; talk: number }>(d, `SELECT
     (SELECT COUNT(*) FROM likes l JOIN users u ON u.id=l.from_id LEFT JOIN profiles p ON p.user_id=u.id WHERE l.to_id=?1 AND l.created_at>?2
-       AND NOT EXISTS (SELECT 1 FROM likes k WHERE k.from_id=?1 AND k.to_id=u.id) AND ${VISIBLE}) AS likes,
+       AND NOT EXISTS (SELECT 1 FROM likes k WHERE k.from_id=?1 AND k.to_id=u.id) AND NOT EXISTS (SELECT 1 FROM passes x WHERE x.from_id=?1 AND x.to_id=u.id) AND ${VISIBLE}) AS likes,
     (SELECT COUNT(*) FROM matches m JOIN users u ON u.id=CASE WHEN m.a_id=?1 THEN m.b_id ELSE m.a_id END LEFT JOIN profiles p ON p.user_id=u.id
        WHERE m.ended_at IS NULL AND (m.a_id=?1 OR m.b_id=?1) AND ${VISIBLE}
        AND m.last_sender<>?1 AND m.last_at>CASE WHEN m.a_id=?1 THEN m.a_read_at ELSE m.b_read_at END) AS talk`,
