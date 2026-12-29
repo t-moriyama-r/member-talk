@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
+import { openRefund, sendBank, type Refund } from '../billing.ts';
 import { LIMITS } from '../config.ts';
 import type { AppEnv, C } from '../deps.ts';
 import { issueCode, rateLimit, sessionUser, setting, startSession, verifyCode } from '../store.ts';
-import { dateTimeLabel, netOf, normalizeEmail, yen } from '../util.ts';
-import { Flash, Head, Icon, Page } from '../views/ui.tsx';
+import { dateTimeLabel, netOf, normalizeEmail, pick, yen } from '../util.ts';
+import { Empty, Flash, Head, Icon, Options, Page } from '../views/ui.tsx';
 
 export const pub = new Hono<AppEnv>();
 
@@ -106,6 +107,25 @@ pub.post('/login/verify', async (c) => {
   d.session.write(c, await startSession(d, r.user.id), LIMITS.sessionDays * 86400);
   d.session.remember?.(c, await d.keys.hash('device', r.user.email_hash));
   return c.redirect('/home', 303);
+});
+
+// ---- 返金先を書く画面。退会した人も使うので、ログインは要らない。番地を知っていても、書いた中身は読めない ----
+const RefundPage = (c: C, r: Refund, v: string[] = [], bad?: string) => c.html(<Page config={c.get('deps').config}><Head title="返金先" /><main class="pad"><Flash text={bad} bad />
+  <p>{yen(r.amount)}を返金します。振込先の口座を書いてください。口座の情報は暗号化して保存し、返金が終わったら消します。</p>
+  <form method="post" action={`/refund/${r.id}`} class="form">
+    <label for="bank">銀行名</label><input id="bank" name="bank" required maxlength={30} value={v[0]} /><label for="branch">支店名</label><input id="branch" name="branch" required maxlength={30} value={v[1]} />
+    <label for="type">種類</label><Options name="type" all={BANK_TYPES} value={v[2]} /><label for="number">口座番号</label><input id="number" name="number" inputmode="numeric" required maxlength={8} autocomplete="off" value={v[3]} />
+    <label for="holder">口座名義(カナ)</label><input id="holder" name="holder" required maxlength={40} autocomplete="off" value={v[4]} /><button class="btn wide">送る</button><p class="note">暗証番号、カード番号、ネットバンキングのパスワードを聞くことはありません。</p></form></main></Page>, bad ? 400 : 200);
+const RefundEnd = (c: C, title: string, text: string, status: 200 | 404 = 200) => c.html(<Page config={c.get('deps').config}><Head title="返金先" /><main class="pad"><Empty title={title}><p>{text}</p></Empty></main></Page>, status);
+const BANK_TYPES = ['普通', '当座', '貯蓄'] as const;
+const gone = (c: C) => RefundEnd(c, 'この画面は使えません', '送り終わったか、期限が切れています。書き直したいときは、お問い合わせください。', 404);
+pub.get('/refund/:id', async (c) => { const r = await openRefund(c.get('deps'), c.req.param('id')); return r ? RefundPage(c, r) : gone(c); });
+pub.post('/refund/:id', async (c) => {
+  const d = c.get('deps'), r = await openRefund(d, c.req.param('id')); if (!r) return gone(c);
+  const f = await c.req.parseBody(), t = (k: string, n: number) => String(f[k] ?? '').normalize('NFKC').trim().slice(0, n);
+  const v = [t('bank', 30), t('branch', 30), pick(BANK_TYPES, f.type) ?? '', t('number', 8).replace(/\D/g, ''), t('holder', 40)];
+  if (v.some((x) => !x) || v[3]!.length < 4) return RefundPage(c, r, v, '書いていないところがあるか、口座番号が正しくありません。');
+  return (await sendBank(d, r.id, v)) ? RefundEnd(c, '返金先を受け取りました', '返金が終わったら、メールでお知らせします。退会した方には、お問い合わせのメールに返信します。') : gone(c);
 });
 
 const Doc = (c: C, title: string, body: any) => c.html(

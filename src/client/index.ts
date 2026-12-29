@@ -13,11 +13,12 @@ export function start(root: ParentNode, net: Net): () => void {
   const all = <T extends Element>(q: string) => [...root.querySelectorAll<T>(q)];
 
   // 取り消せない操作は、画面の中で確かめる
-  for (const f of all<HTMLFormElement>('form[data-confirm]')) f.addEventListener('submit', (e) => {
-    if (f.dataset.ok) return;
+  for (const f of all<HTMLFormElement>('form[data-confirm], form:has([data-confirm])')) f.addEventListener('submit', (e) => {
+    const ask = f.dataset.confirm ?? ((e as SubmitEvent).submitter as HTMLElement | null)?.dataset.confirm;
+    if (f.dataset.ok || !ask) return;
     e.preventDefault(); e.stopImmediatePropagation();
     const by = (e as SubmitEvent).submitter, d = document.createElement('dialog'), p = document.createElement('p'), row = document.createElement('div');
-    p.textContent = f.dataset.confirm!;
+    p.textContent = ask;
     const b = (t: string, cls: string) => { const x = document.createElement('button'); x.type = 'button'; x.textContent = t; x.className = cls; row.appendChild(x); return x; };
     b('やめる', 'btn line').onclick = () => d.close();
     b('進む', 'btn').onclick = () => { f.dataset.ok = '1'; d.close(); f.requestSubmit(by as HTMLElement | null); delete f.dataset.ok; };

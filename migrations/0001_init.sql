@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
   queued_at INTEGER,                   -- 男性が順番待ちに入った時刻
   admitted_at INTEGER,                 -- 男性を案内した時刻
   paid_until INTEGER,
+  suspended_at INTEGER,                -- 利用を止めた時刻。違反なく再開するとき、止めた日数を期間に足す
   hidden INTEGER NOT NULL DEFAULT 0,   -- 1: いいねした相手とマッチした相手にだけ表示
   notify INTEGER NOT NULL DEFAULT 1,
   notified_day TEXT,
@@ -179,6 +180,30 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS payments_status ON payments (status, requested_at);
 CREATE UNIQUE INDEX IF NOT EXISTS payments_one_open ON payments (user_id) WHERE status = 'waiting';
+
+-- 申込みと合わない入金。名義と金額が合わないもの、払いすぎ、足りないもの。依頼人の名前は書かない
+CREATE TABLE IF NOT EXISTS receipts (
+  id TEXT PRIMARY KEY,
+  day TEXT NOT NULL, amount INTEGER NOT NULL,
+  member_no TEXT,                      -- だれの入金かが分かったら入れる
+  memo TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','used','refunded')),
+  payment_id TEXT, refund_amount INTEGER, created_at INTEGER NOT NULL, closed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS receipts_day ON receipts (day, amount);
+-- 返金。口座は、返金が済んだら消す。id は推測できない乱数で、口座を書く画面の番地に使う(その画面から中身は読めない)
+CREATE TABLE IF NOT EXISTS refunds (
+  id TEXT PRIMARY KEY,
+  payment_id TEXT, receipt_id TEXT,    -- どちらか1つ
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  member_no TEXT,
+  amount INTEGER NOT NULL,
+  bank_enc TEXT,
+  created_at INTEGER NOT NULL, sent_at INTEGER, done_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS refunds_payment ON refunds (payment_id) WHERE done_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS refunds_receipt ON refunds (receipt_id) WHERE done_at IS NULL;
+CREATE INDEX IF NOT EXISTS refunds_user ON refunds (user_id);
 
 CREATE TABLE IF NOT EXISTS audit_log (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
