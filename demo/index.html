@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>マッチングアプリ試作版</title>
+<meta name="claude:search" content="既婚者向けマッチングアプリの動く試作版。女性、男性、はじめて登録する人、運営者の4つの立場を切り替えて、登録、年齢確認、検索、いいね、メッセージ、入金の確定、通報を試せる。画面一覧とメールの確認もある。登場する人はすべて架空。">
+<style>
+*{box-sizing:border-box}body{margin:0;color-scheme:light;background:#dfe4e6;color:#22282b;font:15px/1.6 "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Yu Gothic UI",Meiryo,sans-serif}
+[hidden]{display:none!important}button{font:inherit;color:inherit;cursor:pointer}
+.top{background:#2c3338;color:#fff;padding:10px 16px}.top h1{font-size:16px;margin:0}.top p{margin:0;font-size:13px;color:#cfd6da}
+.row{display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px 0}.row button{min-height:44px;padding:0 14px;border:1px solid #aab3b8;border-radius:8px;background:#fff;font-size:14px}.row button[aria-pressed=true]{background:#2c3338;border-color:#2c3338;color:#fff;font-weight:700}.row button:focus-visible{outline:3px solid #087f82;outline-offset:1px}
+.row.sub{padding-top:6px}.row.sub button{min-height:44px;font-size:13px;background:transparent}.row.sub button[aria-pressed=true]{background:#fff;color:#22282b;border-color:#2c3338}
+#tip{margin:0;padding:10px 16px;font-size:14px;max-width:760px}#code{margin:0 16px 10px;padding:8px 12px;background:#fff3c4;border-radius:8px;font-weight:700;width:fit-content}
+#stage{padding:0 16px 24px}#screen{display:block;background:#fff;overflow:auto;border-radius:12px;box-shadow:0 2px 14px rgba(0,0,0,.18)}.phone #screen{width:100%;max-width:390px;height:min(760px,calc(100vh - 232px));min-height:520px;margin:0 auto}.wide #screen{max-width:980px;margin:0 auto;height:calc(100vh - 232px);min-height:520px}
+#gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:24px 20px;padding:16px}#gallery figure{margin:0}#gallery figcaption{font-weight:700;margin-bottom:6px}.mini{height:600px;overflow:hidden;border-radius:12px;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.15)}
+#mails{max-width:640px;padding:16px;display:grid;gap:10px}#mails article{background:#fff;border-radius:10px;padding:12px 16px}#mails h3{margin:0;font-size:15px}#mails small{color:#667}#mails p{margin:6px 0 0;white-space:pre-wrap;font-size:14px}
+#loading{padding:40px 16px;text-align:center}
+@media(max-width:520px){#stage{padding:0}.phone #screen,.wide #screen{border-radius:0;max-width:none;height:calc(100vh - 60px)!important}#gallery{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header class="top"><h1>マッチングアプリ試作版</h1><p>登場する人はすべて架空です。入力した内容はこの画面の中だけで動き、どこにも送られません。</p></header>
+<div class="row" role="group" aria-label="だれの画面で試すか"><button data-actor="misaki" aria-pressed="true">女性</button><button data-actor="kenji">男性</button><button data-actor="new">はじめて登録</button><button data-actor="admin">運営者</button></div>
+<div class="row sub" role="group" aria-label="見かた"><button data-view="play" aria-pressed="true">さわる</button><button data-view="list">画面一覧</button><button data-view="mail">届いたメール(<span id="mailn">0</span>)</button><button id="week">7日進める(いま <span id="date"></span>)</button><button id="reset">最初からやり直す</button></div>
+<div id="loading">読み込んでいます</div>
+<main>
+<section id="play" hidden><p id="tip"></p><p id="code" role="status" hidden></p><div id="stage" class="phone"><div id="screen" role="region" tabindex="0"></div></div></section>
+<section id="list" hidden><div id="gallery"></div></section>
+<section id="mail" hidden><div id="mails"></div></section>
+</main>
+<script src="sql-asm.js"></script>
+<script src="demo.js"></script>
+</body>
+</html>

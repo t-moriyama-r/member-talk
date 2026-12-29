@@ -1,0 +1,181 @@
+-- 時刻はすべてUTCのミリ秒。日付(day)は日本時間の YYYY-MM-DD。
+-- 氏名・住所・電話番号・身分証の番号・生年月日(月日)・IPアドレスは、どの表にも持たない。
+
+CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,                 -- 推測できない乱数
+  member_no TEXT NOT NULL UNIQUE,      -- 振込の依頼人名に使う会員番号
+  email_hash TEXT NOT NULL UNIQUE,     -- 照合用(鍵つきハッシュ)
+  email_enc TEXT NOT NULL,             -- 送信用(暗号化)
+  gender TEXT CHECK (gender IN ('f','m')),
+  birth_year INTEGER,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
+  age_status TEXT NOT NULL DEFAULT 'none' CHECK (age_status IN ('none','pending','approved','rejected')),
+  age_checked_day TEXT,
+  queued_at INTEGER,                   -- 男性が順番待ちに入った時刻
+  admitted_at INTEGER,                 -- 男性を案内した時刻
+  paid_until INTEGER,
+  hidden INTEGER NOT NULL DEFAULT 0,   -- 1: いいねした相手とマッチした相手にだけ表示
+  notify INTEGER NOT NULL DEFAULT 1,
+  notified_day TEXT,
+  seen_day TEXT,                       -- 最終ログインは日付だけ
+  likes_seen_at INTEGER NOT NULL DEFAULT 0,
+  terms_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS users_search ON users (gender, status, age_status, seen_day DESC, id);
+
+CREATE TABLE IF NOT EXISTS profiles (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  nickname TEXT NOT NULL,
+  area TEXT NOT NULL,
+  topics TEXT NOT NULL DEFAULT '[]',
+  style TEXT NOT NULL,
+  times TEXT NOT NULL DEFAULT '[]',
+  about TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS age_checks (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  doc_type TEXT NOT NULL,
+  file_key TEXT,                       -- 審査が終わると NULL
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','expired')),
+  reason TEXT,
+  submitted_at INTEGER NOT NULL,
+  decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS age_open ON age_checks (status, submitted_at);
+CREATE UNIQUE INDEX IF NOT EXISTS age_one_open ON age_checks (user_id) WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS photos (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  clear_key TEXT NOT NULL,             -- はっきりした写真(KV、暗号化)
+  blur TEXT NOT NULL,                  -- ぼかした小さな写真。一覧の画面に埋め込み、通信を増やさない
+  bytes INTEGER NOT NULL,
+  level INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+  created_at INTEGER NOT NULL
+);
+-- 画像を置く前に書き、表に登録できたら消す。残っていれば、途中で失敗した画像として消す
+CREATE TABLE IF NOT EXISTS file_drafts (k TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS photo_grants (
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  viewer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (owner_id, viewer_id)
+);
+
+CREATE TABLE IF NOT EXISTS login_codes (
+  email_hash TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  sent_at INTEGER NOT NULL,
+  ticket_hash TEXT NOT NULL            -- コードを頼んだ画面の印
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rate_limits (k TEXT PRIMARY KEY, n INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS likes (
+  from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (from_id, to_id)
+);
+CREATE INDEX IF NOT EXISTS likes_to ON likes (to_id, created_at);
+CREATE TABLE IF NOT EXISTS passes (
+  from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (from_id, to_id)
+);
+CREATE TABLE IF NOT EXISTS matches (
+  id TEXT PRIMARY KEY,
+  a_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  b_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  a_read_at INTEGER NOT NULL DEFAULT 0,
+  b_read_at INTEGER NOT NULL DEFAULT 0,
+  ended_at INTEGER,                    -- 終わった会話。画面からはすぐ消え、通報に備えて7日だけ残す
+  created_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  last_sender TEXT,                    -- 未読の判定用。メッセージの表を読まずに済む
+  CHECK (a_id < b_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS matches_pair ON matches (a_id, b_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS matches_a ON matches (a_id);
+CREATE INDEX IF NOT EXISTS matches_b ON matches (b_id);
+CREATE TABLE IF NOT EXISTS messages (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body_enc TEXT NOT NULL,              -- 本文は暗号化。管理画面に読む機能はない
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_match ON messages (match_id, seq);
+
+CREATE TABLE IF NOT EXISTS blocks (
+  from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (from_id, to_id)
+);
+CREATE INDEX IF NOT EXISTS blocks_to ON blocks (to_id);
+CREATE TABLE IF NOT EXISTS hidden_contacts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email_hash TEXT NOT NULL,
+  hint TEXT NOT NULL,                  -- 例 a***@g***
+  UNIQUE (user_id, email_hash)
+);
+
+CREATE TABLE IF NOT EXISTS reports (
+  id TEXT PRIMARY KEY,
+  reporter_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  target_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  target_no TEXT NOT NULL,
+  target_hash TEXT,                    -- 退会しても再登録を止められるように。解決から90日で行ごと消す
+  category TEXT NOT NULL,
+  detail_enc TEXT,
+  evidence_enc TEXT,                   -- 通報した人が添えると選んだ会話だけ
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+  action TEXT,
+  created_at INTEGER NOT NULL,
+  closed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS reports_open ON reports (status, created_at);
+CREATE TABLE IF NOT EXISTS banned (email_hash TEXT PRIMARY KEY, until INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id TEXT PRIMARY KEY,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,  -- 退会後は番号と金額だけが残る
+  member_no TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting','confirmed','expired','cancelled','refunded')),
+  requested_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  received_day TEXT,
+  confirmed_at INTEGER,
+  period_start INTEGER,
+  period_end INTEGER,
+  reminded INTEGER NOT NULL DEFAULT 0, -- 0:なし 1:7日前 2:当日
+  refunded_at INTEGER,
+  refund_amount INTEGER
+);
+CREATE INDEX IF NOT EXISTS payments_status ON payments (status, requested_at);
+CREATE UNIQUE INDEX IF NOT EXISTS payments_one_open ON payments (user_id) WHERE status = 'waiting';
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, at INTEGER NOT NULL
+);
+
+INSERT OR IGNORE INTO settings (k, v) VALUES
+  ('signups_open','1'), ('messaging_open','1'), ('women_gate','50'), ('show_counts','0'), ('counts','');
+
+-- 1日の読み書きの行数。費用がふくらむ前に、アプリの側で止めるために数える
+CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, read INTEGER NOT NULL DEFAULT 0, written INTEGER NOT NULL DEFAULT 0, alerted INTEGER NOT NULL DEFAULT 0);

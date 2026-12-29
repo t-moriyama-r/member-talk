@@ -1,0 +1,70 @@
+// 名前や振込先など、公開前に決める値はここと環境変数にまとめる。
+export interface Config {
+  serviceName: string;      // 仮称
+  tabTitle: string;         // ブラウザのタブと履歴に出る文字。用途が分からない言葉にする
+  mailFromName: string;     // メールの差出人名
+  price: number;
+  periodDays: number;
+  bank: { name: string; branch: string; type: string; number: string; holder: string };
+  operator: { name: string; address: string; tel: string; mail: string };
+  /** ログイン画面で、人の操作かを確かめる部品(Turnstile)の公開の鍵。空なら出さない(公開版では必須) */
+  turnstileSiteKey: string;
+  /** 公開前に済ませること。済んだ日を YYYY-MM-DD で入れる */
+  done: { legalReview: string; policeFiling: string; telecomFiling: string };
+}
+
+export const defaultConfig: Config = {
+  serviceName: 'ひといき',
+  tabTitle: 'マイページ',
+  mailFromName: 'sandbox',
+  price: 10000,
+  periodDays: 30,
+  bank: { name: 'PayPay銀行', branch: '(開設後に入れる)', type: '普通', number: '(開設後に入れる)', holder: 'sandbox (代表者名)' },
+  operator: { name: '(公開前に入れる)', address: '(公開前に入れる)', tel: '(公開前に入れる)', mail: '(公開前に入れる)' },
+  turnstileSiteKey: '',
+  done: { legalReview: '', policeFiling: '', telecomFiling: '' },
+};
+
+export const DAY = 86400000;
+export const LIMITS = {
+  likesPerDay: { m: 10, f: 50 },
+  messageLength: 1000,
+  messagesPerPage: 30,  // 一度に開く数。暗号を解く時間を抑える
+  ageImageHours: 72,
+  paymentWaitDays: 7,
+  reportHours: 24,
+  evidenceDays: 90,
+  openReportDays: 180,
+  endedTalkDays: 7,
+  codesPerDay: 80,
+  banDays: 365,
+  sessionDays: 14,
+  codeMinutes: 10,
+  hiddenContacts: 10,
+  menPerWoman: 0.5,     // 案内する男性は、女性の人数の半分まで(戦略書の仮の数字)
+  pageSize: 12,
+  ageImageBytes: 600_000,
+  clearPhotoBytes: 200_000,
+  blurPhotoBytes: 8_000,
+  // KVの無料枠は1GB。合計が800MBになったら新しい写真を止める(請求は出さない)
+  photoTotalBytes: 800_000_000,
+  // 無料枠のCPUは1回10ミリ秒まで。定期処理は少しずつ、こまめに動かす
+  mailsPerRun: 10,
+  admitPerRun: 20,
+  reportEvidenceMessages: 20,
+} as const;
+
+export const AREAS = ['都心(千代田・中央・港)', '23区 東部', '23区 西部', '23区 南部', '23区 北部', '多摩 東部', '多摩 西部'] as const;
+export const TOPICS = ['雑談', 'ごはん・お酒', '映画・本', '音楽', '旅行', '運動', 'ゲーム', '仕事の話', '子育ての話', '夫婦の悩み'] as const;
+export const STYLES = ['メッセージだけがいい', 'まずはメッセージから', 'お茶や食事もしてみたい'] as const;
+export const TIMES = ['平日の昼', '平日の夜', '週末の昼', '週末の夜'] as const;
+export const DOC_TYPES = ['運転免許証', 'マイナンバーカード(表面)', 'パスポート', '在留カード', '健康保険の資格確認書'] as const;
+/** 性別が書かれている書類。女性は無料なので、女性として登録する人だけ、この中から出してもらう */
+export const GENDER_DOC_TYPES = ['マイナンバーカード(表面)', '健康保険の資格確認書', 'パスポート', '在留カード'] as const;
+export const docTypesFor = (gender: 'f' | 'm' | null): readonly string[] => (gender === 'f' ? GENDER_DOC_TYPES : DOC_TYPES);
+export const AGE_REJECT = ['画像が読み取れません', '生年月日が写っていません', '書類の名前か発行元が写っていません', '氏名・住所・顔・番号が隠れていません', '性別が写っていません', '書類の性別が、登録した性別と違います'] as const;
+export const GENDER_MISMATCH = AGE_REJECT[5];
+export const REPORT_CATEGORIES = [
+  '18歳未満と思われる', '勧誘・営業・投資の話', 'お金のやり取りを求められた', '性別や年齢、既婚かどうかが違う',
+  'しつこい・こわい・失礼', '写真やプロフィールの内容が不適切', 'その他',
+] as const;

@@ -1,0 +1,23 @@
+{
+  "name": "member-talk",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "npm run build:client && wrangler d1 execute DB --local --config wrangler.dev.jsonc --file migrations/0001_init.sql && wrangler dev --config wrangler.dev.jsonc",
+    "build:client": "node scripts/build-client.mjs",
+    "build:demo": "node scripts/build-demo.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-tests.mjs",
+    "check:release": "node scripts/check-release.mjs"
+  },
+  "dependencies": { "hono": "^5.0.6" },
+  "devDependencies": {
+    "@cloudflare/workers-types": "*",
+    "@types/node": "*",
+    "esbuild": "^0.28.2",
+    "sql.js": "^1.17.0",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
+  }
+}
