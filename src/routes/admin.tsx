@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
-import { confirmPayment, recordRefund, type Payment } from '../billing.ts';
+import { addReceipt, askRefund, confirmPayment, recordRefund, resume, suspend, type Payment, type Receipt, type Refund } from '../billing.ts';
 import { AGE_REJECT, DAY, LIMITS, REPORT_CATEGORIES } from '../config.ts';
 import type { AppEnv, C, User } from '../deps.ts';
 import * as S from '../store.ts';
@@ -110,26 +110,59 @@ admin.post('/photos/:id', async (c) => {
 
 // ---- 入金 ----
 const PAY: Record<Payment['status'], string> = { waiting: '入金待ち', confirmed: '確認済み', expired: '期限切れ', cancelled: '取り消し', refunded: '返金済み' };
-const Payments = async (c: C, bad?: string) => {
-  const d = c.get('deps'), q = (c.req.query('no') ?? '').replace(/\D/g, '').slice(0, 8);
+const Payments = async (c: C, bad?: string, again?: { id: string; amount: number; day: string; no?: string; memo?: string }) => {
+  const d = c.get('deps'), q = (c.req.query('no') ?? '').replace(/\D/g, '').slice(0, 8), today = jstDay(d.now());
   const open = await S.all<Payment>(d, "SELECT * FROM payments WHERE (status IN ('waiting','expired') OR (status='cancelled' AND (user_id IS NULL OR ?1<>''))) AND (?1='' OR member_no=?1) AND requested_at>?2 ORDER BY status DESC, requested_at LIMIT 50", q, d.now() - 60 * DAY);
   const done = await S.all<Payment>(d, "SELECT * FROM payments WHERE status IN ('confirmed','refunded') AND (?1='' OR member_no=?1) ORDER BY confirmed_at DESC LIMIT 30", q);
+  const odd = await S.all<Receipt>(d, "SELECT * FROM receipts WHERE (?1='' OR member_no=?1) ORDER BY status<>'open', created_at DESC LIMIT 30", q);
+  const asks = await S.all<Refund>(d, "SELECT * FROM refunds WHERE done_at IS NULL AND (?1='' OR member_no=?1) ORDER BY sent_at IS NULL, sent_at, created_at LIMIT 50", q);
+  const state = (x: Refund | undefined) => x && (x.sent_at ? '返金先が届いています' : '返金先を待っています');
+  const Ask = (p: { to: string; max: number }) => <form method="post" action={p.to} class="inline"><input name="amount" inputmode="numeric" required size={7} value={String(p.max)} aria-label="返金する金額" /><button class="btn line small" name="do" value="ask">返金先を聞く</button><button class="btn line small" name="do" value="done" data-confirm="銀行で返金を済ませてから記録してください。使っていない期間は消えます。">返金を記録する</button></form>;
   return Shell(c, '/admin/payments', '入金の確認', <>
     <p>銀行の入金明細の依頼人名(会員番号)と金額を見て、確定します。確定すると{d.config.periodDays}日分が使えるようになり、本人にメールが届きます。</p>
     <form method="get" action="/admin/payments" class="inline"><input name="no" inputmode="numeric" value={q} placeholder="会員番号でさがす" aria-label="会員番号" /><button class="btn line small">さがす</button></form>
-    {open.length ? <div class="scroll"><table><thead><tr><th>会員番号</th><th>申込み</th><th>状態</th><th>受け取った金額と日付</th></tr></thead><tbody>{open.map((p) => <tr><td class="no">{p.member_no}</td><td>{dayLabel(p.requested_at)}</td><td>{p.user_id ? PAY[p.status] : '退会済み'}</td><td>{!p.user_id ? <form method="post" action={`/admin/payments/${p.id}/refund`} class="inline" data-confirm="退会のあとに振り込まれた分です。銀行で返金を済ませてから記録してください。"><input name="amount" inputmode="numeric" required size={7} aria-label="返金した金額" /><button class="btn line small">返金を記録する</button></form> : <form method="post" action={`/admin/payments/${p.id}/confirm`} class="inline"><input name="amount" inputmode="numeric" required size={7} aria-label="受け取った金額" placeholder={String(p.amount)} /><input name="day" type="date" required value={jstDay(d.now())} max={jstDay(d.now())} aria-label="入金日" /><button class="btn small">確定する</button></form>}</td></tr>)}</tbody></table></div> : <Empty title="入金待ちの申込みはありません" />}
-    <h2>確定した入金</h2>{done.length ? <div class="scroll"><table><thead><tr><th>会員番号</th><th>入金日</th><th>金額</th><th>期間</th><th>返金の記録</th></tr></thead><tbody>{done.map((p) => <tr><td class="no">{p.member_no}</td><td>{p.received_day}</td><td>{yen(p.amount)}</td><td>{p.period_start ? `${dayLabel(p.period_start)}〜${dayLabel(p.period_end!)}` : ''}</td><td>{p.status === 'refunded' ? `${yen(p.refund_amount!)} 返金済み` : <form method="post" action={`/admin/payments/${p.id}/refund`} class="inline" data-confirm="銀行で返金を済ませてから記録してください。残りの期間は使えなくなります。"><input name="amount" inputmode="numeric" required size={7} aria-label="返金した金額" /><button class="btn line small">記録する</button></form>}</td></tr>)}</tbody></table></div> : <p>まだありません。</p>}</>, bad);
+    {open.length ? <div class="scroll"><table><thead><tr><th>会員番号</th><th>申込み</th><th>状態</th><th>受け取った金額と日付</th></tr></thead><tbody>{open.map((p) => { const a = again?.id === p.id ? again : null; return <tr><td class="no">{p.member_no}</td><td>{dayLabel(p.requested_at)}</td><td>{p.user_id ? PAY[p.status] : '退会済み'}</td><td>{!p.user_id ? <><Ask to={`/admin/payments/${p.id}/refund`} max={p.amount} />{state(asks.find((x) => x.payment_id === p.id))}</> : <form method="post" action={`/admin/payments/${p.id}/confirm`} class="inline"><input name="amount" inputmode="numeric" required size={7} aria-label="受け取った金額" placeholder={String(p.amount)} value={a ? String(a.amount) : undefined} /><input name="day" type="date" required value={a?.day ?? today} max={today} aria-label="入金日" />{a ? <input type="hidden" name="again" value="1" /> : null}<button class="btn small">{a ? '別の入金として確定する' : '確定する'}</button></form>}</td></tr>; })}</tbody></table></div> : <Empty title="入金待ちの申込みはありません" />}
+    {asks.length ? <><h2>返金</h2><ul class="plain">{asks.map((x) => <li><a href={`/admin/refunds/${x.id}`}><span><b>{yen(x.amount)}</b><small>{x.member_no ? `会員番号 ${x.member_no}・` : ''}{dayLabel(x.created_at)}に依頼</small></span></a><em class={x.sent_at ? 'chip warn' : 'chip'}>{state(x)}</em></li>)}</ul></> : null}
+    <h2>合わない入金</h2><p>会員番号が分からない入金、金額が違う入金、払いすぎた分を記録します。依頼人の名前は書かないでください。会員番号が分かった分は、差額が届いたときに合わせて確定できます。</p>
+    <form method="post" action="/admin/receipts" class="inline"><input name="day" type="date" required value={again?.id === '' ? again.day : today} max={today} aria-label="入金日" /><input name="amount" inputmode="numeric" required size={7} placeholder="金額" aria-label="受け取った金額" value={again?.id === '' ? String(again.amount) : undefined} /><input name="no" inputmode="numeric" size={9} placeholder="会員番号" aria-label="会員番号(分かるとき)" value={again?.id === '' ? again.no : undefined} /><input name="memo" maxlength={40} placeholder="メモ" aria-label="メモ" value={again?.id === '' ? again.memo : undefined} />{again?.id === '' ? <input type="hidden" name="again" value="1" /> : null}<button class="btn line small">{again?.id === '' ? '別の入金として記録する' : '記録する'}</button></form>
+    {odd.length ? <div class="scroll"><table><thead><tr><th>入金日</th><th>金額</th><th>会員番号</th><th>メモ</th><th>扱い</th></tr></thead><tbody>{odd.map((r) => <tr><td>{r.day}</td><td>{yen(r.amount)}</td><td class="no">{r.member_no ?? (r.status === 'open' ? <form method="post" action={`/admin/receipts/${r.id}/member`} class="inline"><input name="no" inputmode="numeric" required size={9} aria-label="会員番号" /><button class="btn line small">入れる</button></form> : '')}</td><td>{r.memo}</td><td>{r.status === 'used' ? '確定に使いました' : r.status === 'refunded' ? `${yen(r.refund_amount!)} 返金済み` : <><Ask to={`/admin/receipts/${r.id}/refund`} max={r.amount} />{state(asks.find((x) => x.receipt_id === r.id))}</>}</td></tr>)}</tbody></table></div> : null}
+    <h2>確定した入金</h2>{done.length ? <div class="scroll"><table><thead><tr><th>会員番号</th><th>入金日</th><th>金額</th><th>期間</th><th>返金</th></tr></thead><tbody>{done.map((p) => <tr><td class="no">{p.member_no}</td><td>{p.received_day}</td><td>{yen(p.amount)}</td><td>{p.period_start ? `${dayLabel(p.period_start)}〜${dayLabel(p.period_end!)}` : ''}</td><td>{p.status === 'refunded' ? `${yen(p.refund_amount!)} 返金済み` : <><Ask to={`/admin/payments/${p.id}/refund`} max={p.amount} />{state(asks.find((x) => x.payment_id === p.id))}</>}</td></tr>)}</tbody></table></div> : <p>まだありません。</p>}</>, bad);
 };
+const money = (v: unknown) => Number(String(v ?? '').normalize('NFKC').replace(/[,円\s]/g, '') || NaN);
+const memberNo = (v: unknown) => String(v ?? '').normalize('NFKC').replace(/\D/g, '').slice(0, 8);
 admin.get('/payments', (c) => Payments(c));
-admin.post('/payments/:id/:do{confirm|refund}', async (c) => {
-  const d = c.get('deps'), f = await c.req.parseBody(), id = c.req.param('id'), n = Number(String(f.amount ?? '').normalize('NFKC').replace(/[,円\s]/g, '') || NaN), refund = c.req.param('do') === 'refund';
-  const day = String(f.day ?? '');
-  if (!refund && day > jstDay(d.now())) return Payments(c, '入金日が先の日付になっています。');
-  const r = refund ? await recordRefund(d, id, n) : await confirmPayment(d, id, n, day);
-  if (!r.ok) return Payments(c, r.reason);
-  const p = await S.one<Payment>(d, 'SELECT * FROM payments WHERE id=?', id);
-  await S.audit(d, c.get('admin'), `${refund ? '返金を記録した' : '入金を確定した'}: ${yen(n)}`, p?.member_no);
+admin.post('/payments/:id/confirm', async (c) => {
+  const d = c.get('deps'), f = await c.req.parseBody(), id = c.req.param('id'), n = money(f.amount), day = String(f.day ?? ''), r = await confirmPayment(d, id, n, day, !!f.again);
+  if (!r.ok) return Payments(c, r.reason, r.again ? { id, amount: n, day } : undefined);
+  await S.audit(d, c.get('admin'), `入金を確定した: ${yen(n)}`, (await S.one<Payment>(d, 'SELECT * FROM payments WHERE id=?', id))?.member_no);
   return back(c, '/admin/payments');
+});
+admin.post('/:kind{payments|receipts}/:id/refund', async (c) => {
+  const d = c.get('deps'), f = await c.req.parseBody(), id = c.req.param('id'), pay = c.req.param('kind') === 'payments', src = pay ? { payment: id } : { receipt: id }, n = money(f.amount);
+  const no = (await S.one<{ member_no: string | null }>(d, `SELECT member_no FROM ${pay ? 'payments' : 'receipts'} WHERE id=?`, id))?.member_no ?? null;
+  if (f.do === 'ask') { const r = await askRefund(d, src, n); if (!r.ok) return Payments(c, r.reason); await S.audit(d, c.get('admin'), `返金先を聞いた: ${yen(n)}`, no); return back(c, `/admin/refunds/${r.id}`); }
+  const r = await recordRefund(d, src, n); if (!r.ok) return Payments(c, r.reason);
+  await S.audit(d, c.get('admin'), `返金を記録した: ${yen(n)}`, no); return back(c, '/admin/payments');
+});
+admin.post('/receipts', async (c) => {
+  const d = c.get('deps'), f = await c.req.parseBody(), n = money(f.amount), day = String(f.day ?? ''), no = memberNo(f.no), memo = String(f.memo ?? '').trim();
+  if (no && !(await S.one(d, 'SELECT 1 FROM users WHERE member_no=?1 UNION SELECT 1 FROM payments WHERE member_no=?1', no))) return Payments(c, 'この会員番号は見つかりません。分からないときは、空のままにしてください。');
+  const r = await addReceipt(d, day, n, no || null, memo, !!f.again);
+  if (!r.ok) return Payments(c, r.reason, r.again ? { id: '', amount: n, day, no, memo } : undefined);
+  await S.audit(d, c.get('admin'), `合わない入金を記録した: ${yen(n)}`, no || null); return back(c, '/admin/payments');
+});
+admin.post('/receipts/:id/member', async (c) => {
+  const d = c.get('deps'), no = memberNo((await c.req.parseBody()).no);
+  if (!(await S.run(d, "UPDATE receipts SET member_no=?1 WHERE id=?2 AND status='open' AND member_no IS NULL AND EXISTS (SELECT 1 FROM users WHERE member_no=?1 AND status<>'left')", no, c.req.param('id')))) return Payments(c, 'この会員番号は見つかりません。');
+  await S.audit(d, c.get('admin'), '合わない入金に会員番号を入れた', no); return back(c, '/admin/payments');
+});
+admin.get('/refunds/:id', async (c) => {
+  const d = c.get('deps'), r = await S.one<Refund>(d, 'SELECT * FROM refunds WHERE id=? AND done_at IS NULL', c.req.param('id')); if (!r) return back(c, '/admin/payments');
+  const bank = r.bank_enc ? (JSON.parse(await d.keys.open('refund:' + r.id, r.bank_enc)) as string[]) : null; if (bank) await S.audit(d, c.get('admin'), '返金先を開いた', r.member_no);
+  const src = r.payment_id ? `/admin/payments/${r.payment_id}/refund` : `/admin/receipts/${r.receipt_id}/refund`;
+  return Shell(c, '/admin/payments', '返金', <><Rows rows={[['会員番号', r.member_no ?? '不明'], ['返金する金額', yen(r.amount)], ...(bank ? (['銀行', '支店', '種類', '口座番号', '口座名義'].map((k, i) => [k, bank[i]]) as [string, string][]) : [])]} />
+    {bank ? <p>銀行の画面で返金を済ませてから、記録してください。記録すると、口座の情報は消えます。</p> : r.user_id ? <p>会員にメールで知らせました。返金先が届くと、ここに出ます。</p> : <><p>会員番号が分からないか、退会しているため、メールでは知らせていません。問い合わせのメールへの返信に、次の番地を書いて送ってください。{LIMITS.refundFormDays}日使えます。</p><p class="no">{new URL(`/refund/${r.id}`, c.req.url).href}</p></>}
+    <form method="post" action={src} class="actions"><input type="hidden" name="amount" value={String(r.amount)} /><button class="btn" name="do" value="done" data-confirm="銀行で返金を済ませてから記録してください。">返金を記録する</button><button class="btn line" name="do" value="ask">聞き直す</button></form></>);
 });
 
 // ---- 順番待ち ----
@@ -171,7 +204,7 @@ admin.post('/reports/:id', async (c) => {
   if (!r) return back(c, '/admin/reports');
   // 退会して登録し直していても、同じアドレスのいまの登録に効かせる
   const t = r.target_hash ? await S.one<User>(d, 'SELECT * FROM users WHERE email_hash=?', r.target_hash) : null;
-  if (act === 'suspend' && t) await S.run(d, "UPDATE users SET status='suspended' WHERE id=?", t.id);
+  if (act === 'suspend' && t) await suspend(d, t.id);
   // 停止や強制退会の前に退会していたら、登録し直しを止める
   if ((act === 'ban' || (act === 'suspend' && !t)) && r.target_hash) await S.ban(d, r.target_hash);
   if (act === 'ban' && t) await S.leaveUser(d, t.id);
@@ -189,11 +222,12 @@ admin.get('/member', async (c) => {
   return Shell(c, '/admin/member', '会員', <><form method="get" action="/admin/member" class="inline"><input name="no" inputmode="numeric" value={no} placeholder="会員番号" aria-label="会員番号" /><button class="btn">さがす</button></form>
     {no && !u ? <p>この番号の会員はいません。退会した可能性があります。</p> : null}
     {u ? <><Rows rows={[['状態', S_LABEL[stage!]], ['申告', u.gender ? `${u.gender === 'f' ? '女性' : '男性'}・${ageBand(u.birth_year!, d.now())}` : '未入力'], ['登録した日', dayLabel(u.created_at)], ['最後に使った日', u.seen_day ?? 'なし'], ['利用期限', u.gender === 'm' ? (u.paid_until ? dateTimeLabel(u.paid_until) : '支払いなし') : '女性のため無料']]} />
-      <form method="post" action={`/admin/member/${u.member_no}`} class="actions">{u.status === 'active' ? <button class="btn danger" name="do" value="suspend">利用を停止する</button> : <button class="btn" name="do" value="resume">利用を再開する</button>}</form><p class="note">メールアドレス、いいね、会話の相手と内容は、この画面には出ません。</p></> : null}</>);
+      <form method="post" action={`/admin/member/${u.member_no}`} class="actions">{u.status === 'active' ? <button class="btn danger" name="do" value="suspend">利用を停止する</button> : <><button class="btn" name="do" value="resume">違反はなかったので再開する</button><button class="btn line" name="do" value="warned">違反があったが再開する</button></>}</form>{u.status === 'suspended' && u.gender === 'm' ? <p class="note">違反がなかったときは、止めていた日数を期間に足します。</p> : null}<p class="note">メールアドレス、いいね、会話の相手と内容は、この画面には出ません。</p></> : null}</>);
 });
 admin.post('/member/:no', async (c) => {
-  const d = c.get('deps'), no = c.req.param('no'), stop = (await c.req.parseBody()).do !== 'resume';
-  if (await S.run(d, "UPDATE users SET status=? WHERE member_no=? AND status<>'left'", stop ? 'suspended' : 'active', no)) await S.audit(d, c.get('admin'), stop ? '利用を停止した' : '利用を再開した', no);
+  const d = c.get('deps'), no = c.req.param('no'), act = (await c.req.parseBody()).do, u = await S.userByNo(d, no);
+  if (u && act === 'suspend' && (await suspend(d, u.id))) await S.audit(d, c.get('admin'), '利用を停止した', no);
+  if (u && (act === 'resume' || act === 'warned') && (await resume(d, u, act === 'resume'))) await S.audit(d, c.get('admin'), act === 'resume' ? '利用を再開した(違反なし)' : '利用を再開した(違反あり)', no);
   return back(c, `/admin/member?no=${no}`);
 });
 

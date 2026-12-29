@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
-import { openPayment, requestPayment, type Payment } from '../billing.ts';
+import { askRefund, nextPayment, openPayment, requestPayment, type Payment, type Refund } from '../billing.ts';
 import { AREAS, docTypesFor, GENDER_MISMATCH, LIMITS, REPORT_CATEGORIES, STYLES, TIMES, TOPICS } from '../config.ts';
 import { b64, randomId } from '../crypto.ts';
 import type { AppEnv, C, Deps, User } from '../deps.ts';
@@ -479,29 +479,38 @@ member.post('/me/blocks/:id/delete', async (c) => { await S.run(c.get('deps'), '
 member.use('/me/pay', async (c, next) => (c.get('user').gender === 'm' ? next() : back(c, '/me')));
 member.use('/me/pay/*', async (c, next) => (c.get('user').gender === 'm' ? next() : back(c, '/me')));
 member.get('/me/pay', async (c) => {
-  const d = c.get('deps'), u = c.get('user'), cf = d.config, open = await openPayment(d, u.id), paid = (u.paid_until ?? 0) > d.now();
+  const d = c.get('deps'), u = c.get('user'), cf = d.config, open = await openPayment(d, u.id), next = await nextPayment(d, u.id), paid = (u.paid_until ?? 0) > d.now();
+  const asks = await S.all<Refund>(d, 'SELECT * FROM refunds WHERE user_id=? AND done_at IS NULL', u.id);
   const past = await S.all<Payment>(d, "SELECT * FROM payments WHERE user_id=? AND status IN ('confirmed','refunded') ORDER BY requested_at DESC LIMIT 12", u.id);
   return Bare(c, 'お支払い', <>
-    {paid ? <p class="flash">{dayLabel(u.paid_until!)}までメッセージを使えます。続ける場合は、いま申し込むと残りの日数に足されます。</p> : null}
+    {paid ? <p class="flash">{dayLabel(u.paid_until!)}までメッセージを使えます。{next || open ? null : '続ける場合は、いま申し込むと残りの日数に足されます。'}</p> : null}
+    {asks.map((x) => x.sent_at ? <p class="flash">{yen(x.amount)}の返金先を受け取りました。返金が終わったらメールでお知らせします。</p> : <p class="flash">{yen(x.amount)}の返金があります。<a href={`/refund/${x.id}`}>返金先を送る</a></p>)}
     {open ? <><h2>振込のご案内</h2><p class="amount">{yen(open.amount)}</p>
       <Rows rows={[['振込先', `${cf.bank.name} ${cf.bank.branch}`], ['口座', `${cf.bank.type} ${cf.bank.number}`], ['口座名義', cf.bank.holder], ['依頼人名', <b class="no">{u.member_no}</b>], ['期限', `${dayLabel(open.expires_at)}まで`]]} />
       <p class="flash">振込の依頼人名を、お名前から会員番号 <b>{u.member_no}</b> に変えてください。どなたの入金かが分かり、こちらにお名前が残りません。</p>
       <ul class="notes"><li>入金を確認したら、24時間以内に使えるようにし、メールでお知らせします。</li><li>通帳や明細には、口座名義が残ります。家族と共有している口座からの振込にはご注意ください。</li><li>振込手数料はご負担ください。</li></ul>
       <form method="post" action="/me/pay/cancel" data-confirm="申込みを取り消します。すでに振り込んだ場合は、取り消さずにお待ちください。"><button class="btn line wide">申込みを取り消す</button></form></>
+      : next ? <><h2>次の期間</h2><p>{dayLabel(next.period_start!)}から{dayLabel(next.period_end!)}までの分も支払い済みです。先に払えるのは、次の1回分までです。</p>{asks.some((x) => x.payment_id === next.id) ? null : <form method="post" action="/me/pay/refund" data-confirm="始まっていない分を取りやめ、全額の返金を頼みます。"><button class="btn line wide">始まっていない分の返金を頼む</button></form>}</>
       : <><div class="offer"><b>{yen(cf.price)}</b><span>{cf.periodDays}日間・税込</span></div><Rows rows={[['できること', 'マッチした相手とのメッセージ'], ['支払い方法', `銀行振込の前払い(申込みから${LIMITS.paymentWaitDays}日以内)`], ['自動更新', 'なし。期限が来ると終わります'], ['始まる日', '入金を確認した日'], ['返金', '始まる前は全額。運営の都合で止めたときは残りの日数分。ご都合による途中の終了では返金しません']]} />
         <form method="post" action="/me/pay"><button class="btn wide">{yen(cf.price)}で申し込む</button></form><p class="note">申し込むと、振込先を表示します。まだ支払いは発生しません。<a href="/law">特定商取引法に基づく表示</a></p></>}
     {past.length ? <><h2>これまでのお支払い</h2><ul class="plain">{past.map((p) => <li><span>{p.received_day?.replaceAll('-', '/')}<small>{p.status === 'refunded' ? '返金済み' : `${dayLabel(p.period_start!)}〜${dayLabel(p.period_end!)}`}</small></span><b>{yen(p.amount)}</b></li>)}</ul></> : null}</>, { back: '/me' });
 });
-member.post('/me/pay', async (c) => { const r = await requestPayment(c.get('deps'), c.get('user')); return back(c, r.redirect ?? '/me/pay'); });
+member.post('/me/pay', async (c) => { const r = await requestPayment(c.get('deps'), c.get('user')); return back(c, r?.redirect ?? '/me/pay'); });
+member.post('/me/pay/refund', async (c) => {
+  const d = c.get('deps'), p = await nextPayment(d, c.get('user').id), r = p && (await askRefund(d, { payment: p.id }, p.amount, false));
+  return back(c, r?.ok ? `/refund/${r.id}` : '/me/pay');
+});
 member.post('/me/pay/cancel', async (c) => { await S.run(c.get('deps'), "UPDATE payments SET status='cancelled' WHERE user_id=? AND status='waiting'", c.get('user').id); return back(c, '/me/pay'); });
 
 // ---- 退会 ----
-member.get('/me/leave', (c) => {
-  const d = c.get('deps'), u = c.get('user'), paid = u.gender === 'm' && (u.paid_until ?? 0) > d.now();
+member.get('/me/leave', async (c) => {
+  const d = c.get('deps'), u = c.get('user'), next = await nextPayment(d, u.id), asked = next && (await S.one<{ sent_at: number | null }>(d, 'SELECT sent_at FROM refunds WHERE payment_id=? AND done_at IS NULL', next.id)), open = await openPayment(d, u.id), paid = u.gender === 'm' && (u.paid_until ?? 0) > d.now();
   return Bare(c, '退会', <><h2>退会すると、すぐに消えるもの</h2><ul class="notes"><li>プロフィールと写真</li><li>いいねとマッチ</li><li>メールアドレス</li></ul>
     <h2>{LIMITS.endedTalkDays}日後に消えるもの</h2><p>メッセージは、お互いの画面からすぐに消えます。相手が通報できるように、会員番号、ニックネーム、アドレスの照合用の値と一緒に{LIMITS.endedTalkDays}日だけ残し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話を残すことに同意しているため、相手も同意している会話は${LIMITS.keptTalkDays}日まで残ります。残したくないときは、先に「公開範囲とお知らせ」で同意を外してください。` : null}</p>
     <p>障害に備えた控えも、消してから7日でなくなります。通報を受けている場合は、その記録だけが解決から90日残ります。{u.gender === 'm' ? '支払いの記録は、会員番号と金額と日付だけを残します。' : ''}元に戻すことはできません。</p>
-    {paid ? <p class="flash bad">{dayLabel(u.paid_until!)}まで利用できます。いま退会しても、残りの日数分は返金しません。</p> : null}
+    {paid ? <p class="flash bad">{dayLabel(next ? next.period_start! : u.paid_until!)}まで利用できます。いま退会しても、使い始めた期間の残りは返金しません。</p> : null}
+    {next ? <p class="flash bad">{dayLabel(next.period_start!)}からの分は、始まる前なので全額を返金します。{asked?.sent_at ? '返金先は受け取っています。このまま退会しても返金します。' : <>退会すると連絡できなくなるため、先に<a href="/me/pay">お支払いの画面</a>から返金先を送ってください。</>}</p> : null}
+    {open ? <p class="flash bad">振込の申込みがあります。もう振り込んだ場合は、確認が終わるまで退会しないでください。退会すると、どなたの入金かが分からなくなります。</p> : null}
     <form method="post" action="/me/leave" class="form"><label class="agree"><input type="checkbox" name="sure" value="1" required /><span>元に戻せないことを確認しました</span></label><button class="btn danger wide">退会する</button></form></>, { back: '/home' });
 });
 member.post('/me/leave', async (c) => {
