@@ -73,3 +73,8 @@ dialog{border:0;border-radius:14px;padding:22px 20px 16px;width:min(320px,calc(1
 .inline{display:flex!important;flex-wrap:wrap;gap:8px;align-items:center}.inline input,.inline select{width:auto!important;min-height:36px!important;font-size:14px!important;padding:4px 8px!important}.actions{display:flex;flex-wrap:wrap;gap:8px}
 .scroll{overflow-x:auto}.scroll table{border-collapse:collapse;width:100%;font-size:14px}.scroll th,.scroll td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}.scroll th{color:var(--sub);font-weight:400;font-size:13px}.evidence li{padding:8px 12px;border-left:3px solid var(--line)}.evidence li+li{margin-top:8px}.evidence .target{border-color:var(--bad)}
 @media(max-width:640px){.case{grid-template-columns:1fr}}
+.talkuse{border:1px solid var(--line);border-radius:12px;padding:14px;display:grid;gap:10px}
+.talkuse .rows{grid-template-columns:6em 1fr;font-size:13px;line-height:1.6;margin:0}
+.talkuse .rows>*:nth-last-child(-n+2){border-bottom:0}
+.stats tbody th{padding-top:18px;font-weight:700;color:var(--ink)}
+.box .talkuse{border:0;border-radius:0;padding:0}

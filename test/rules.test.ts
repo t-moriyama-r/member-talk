@@ -43,7 +43,7 @@ test('TC-188 IPアドレスと、確認コードの中身は、どの表にも�
 });
 test('TC-189 規約などの文面が、実際の作りと合う。書いてある日数は、設定の値から出る', async () => {
   const k = await kit(), get = async (p: string) => (await k.adm(p)).text, pr = await get('/privacy'), te = await get('/terms'), sa = await get('/safety'), la = await get('/law');
-  for (const w of ['Cloudflare, Inc.', 'Plus Five Five, Inc.', 'アメリカ', `解決から${LIMITS.evidenceDays}日`, `受け取ってから${LIMITS.refundKeepDays}日`, '操作の記録', '180日', '30日間', '記録から8年', '画面からはすぐに消えます']) assert.ok(pr.includes(w), w); assert.ok(!pr.includes('二人とも同意した会話'));
+  for (const w of ['Cloudflare, Inc.', 'Plus Five Five, Inc.', 'アメリカ', `解決から${LIMITS.evidenceDays}日`, `受け取ってから${LIMITS.refundKeepDays}日`, '操作の記録', '180日', '30日間', '記録から8年', '画面からはすぐに消えます']) assert.ok(pr.includes(w), w); assert.ok(pr.includes('二人とも同意した会話'));
   for (const w of ['性別も書類で確認', '次の1回分まで', '使えなかった日数を期間に足します', '故意または重大な過失']) assert.ok(te.includes(w), w); assert.ok(!te.includes('一切の責任')); assert.match(sa, /性別も書類で確認/); for (const w of ['申込みの取り消し', '動作環境', '自動更新', '返金']) assert.ok(la.includes(w), w);
   const m = await k.person('m'), pay = (await m.req('/me/pay')).text; for (const w of ['30日間', '10,000円', '取り消し', '返金', '始まる日', '支払い方法']) assert.ok(pay.includes(w), w); k.over.config = { ...k.deps().config, talkUse: '使いやすさの改善' }; assert.match(await get('/privacy'), /二人とも同意した会話[\s\S]*使いやすさの改善/);
 });

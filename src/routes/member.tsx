@@ -8,7 +8,7 @@ import { checkJpeg } from '../images.ts';
 import { checkMessage, checkProfile } from '../moderation.ts';
 import * as S from '../store.ts';
 import { ageBand, dateTimeLabel, dayLabel, jstDay, jstYear, maskEmail, normalizeEmail, parseList, pick, pickMany, seenLabel, timeLabel, yen } from '../util.ts';
-import { Checks, Empty, Face, Flash, Head, Icon, LinkRow, Options, Page, PersonCard, Rows, Tabs } from '../views/ui.tsx';
+import { Checks, Empty, Face, Flash, Head, Icon, LinkRow, Options, Page, PersonCard, Rows, Tabs, TalkUse } from '../views/ui.tsx';
 
 export const member = new Hono<AppEnv>();
 
@@ -16,7 +16,7 @@ export const member = new Hono<AppEnv>();
 const ALWAYS = /^\/(home|logout|me\/leave|start\/status)$/;
 const STEP: Record<S.Stage, RegExp> = {
   basic: /^\/start\/basic$/, profile: /^\/start\/profile$/, privacy: /^\/start\/privacy$/, age: /^\/(start\/age|me\/(pay(\/.*)?|privacy|contacts(\/.*)?))$/,
-  age_pending: /^\/(start\/status|me\/(photo(\/delete)?|pay(\/.*)?|privacy|contacts(\/.*)?))$/, waiting: /^\/(start\/status|me\/photo(\/delete)?|me\/edit)$/, suspended: /^\/(start\/status|me\/(pay(\/.*)?|privacy|contacts(\/.*)?))$/, ready: /^/,
+  age_pending: /^\/(start\/status|me\/(photo(\/delete)?|pay(\/.*)?|privacy|contacts(\/.*)?))$/, waiting: /^\/(start\/status|me\/(photo(\/delete)?|edit|privacy|contacts(\/.*)?))$/, suspended: /^\/(start\/status|me\/(pay(\/.*)?|privacy|contacts(\/.*)?))$/, ready: /^/,
 };
 const HOME: Record<S.Stage, string> = {
   basic: '/start/basic', profile: '/start/profile', privacy: '/start/privacy', age: '/start/age', age_pending: '/start/status', waiting: '/start/status', suspended: '/start/status', ready: '/search',
@@ -113,21 +113,24 @@ member.get('/start/profile', (c) => StartProfile(c, {}));
 member.post('/start/profile', async (c) => { const { p, bad } = await readProfile(c); if (bad) return StartProfile(c, p, bad); await saveProfile(c, p); return back(c, '/start/privacy'); });
 
 // 公開範囲は、ほかの会員に見え始める前に決めてもらう
-const StartPrivacy = (c: C, f: { hidden?: boolean; emails?: string[] } = {}, bad?: string) => Bare(c, '公開範囲', <><Steps n={3} /><Flash text={bad} bad />
+const StartPrivacy = (c: C, f: { hidden?: boolean; emails?: string[]; talk?: boolean } = {}, bad?: string) => Bare(c, '公開範囲', <><Steps n={3} /><Flash text={bad} bad />
   <form method="post" action="/start/privacy" class="form">
     <p>年齢確認が終わると、ほかの会員にプロフィールが見えます。その前に、見せる範囲を決めます。あとから変えられます。</p>
     <label class="switch"><span><b>いいねした相手にだけ表示する</b><small>検索に出なくなります。いいねした相手と、マッチした相手だけが見られます</small></span><input type="checkbox" name="hidden" value="1" checked={f.hidden} /></label>
     <fieldset><legend>知人に見せない(任意)</legend><p class="note">知っている人のメールアドレスを入れておくと、その人が登録しても、あなたのことは表示されません。別のアドレスで登録した場合は見えます。アドレスは元に戻せない形に変えて保存します。</p>
       {[0, 1, 2].map((i) => <input name="emails" type="email" autocomplete="off" aria-label={`知人のメールアドレス ${i + 1}`} placeholder="知人のメールアドレス" value={f.emails?.[i]} />)}</fieldset>
+    <TalkUse use={c.get('deps').config.talkUse} on={f.talk} />
     <button class="btn wide">次へ</button></form></>, { status: bad ? 400 : 200 });
 member.get('/start/privacy', (c) => StartPrivacy(c));
 member.post('/start/privacy', async (c) => {
   const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody({ all: true }), raw = [f.emails ?? []].flat().map(String).filter((x) => x.trim()).slice(0, 3), list = raw.map((x) => normalizeEmail(x));
-  if (list.some((x) => !x)) return StartPrivacy(c, { hidden: !!f.hidden, emails: raw }, 'メールアドレスの形が正しくないものがあります。');
+  if (list.some((x) => !x)) return StartPrivacy(c, { hidden: !!f.hidden, emails: raw, talk: !!talkOk(d, f.talk_ok) }, 'メールアドレスの形が正しくないものがあります。');
   for (const e of list) await addContact(d, u.id, e!);
-  await S.run(d, 'UPDATE users SET hidden=?, privacy_at=? WHERE id=?', f.hidden ? 1 : 0, d.now(), u.id);
+  await S.run(d, 'UPDATE users SET hidden=?, talk_ok=?, privacy_at=? WHERE id=?', f.hidden ? 1 : 0, talkOk(d, f.talk_ok), d.now(), u.id);
   return back(c, '/start/age');
 });
+/** 画面に出ていた「使う目的」が、いまの目的と同じときだけ同意にする。古い画面から送られた同意は受け取らない */
+const talkOk = (d: Deps, shown: unknown) => (d.config.talkUse && shown === d.config.talkUse ? d.config.talkUse : null);
 const addContact = async (d: Deps, me: string, email: string) => S.run(d, 'INSERT OR IGNORE INTO hidden_contacts (id,user_id,email_hash,hint) VALUES (?,?,?,?)', randomId(), me, await d.keys.hash('email', email), maskEmail(email));
 
 member.get('/start/age', async (c) => {
@@ -171,13 +174,13 @@ member.get('/start/status', async (c) => {
   if (stage === 'waiting') {
     const n = (await S.one<{ n: number }>(d, `SELECT COUNT(*) AS n FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.gender='m' AND u.status='active' AND u.age_status='approved' AND u.admitted_at IS NULL AND u.queued_at<=?`, u.queued_at))!.n;
     return Bare(c, '順番待ち', <>{notice}<Empty title={`あなたの順番は${n}番目です`}><p>年齢確認は終わっています。男女の人数をそろえるため、女性の会員が増えたら、登録の早い順にご案内します。準備ができたらメールでお知らせします。</p><p>お待ちの間、料金はかかりません。</p>
-      <LinkRow href="/me/edit" label="プロフィールを直す" /><LinkRow href="/me/photo" label="写真を用意する" /><Leave /></Empty></>);
+      <LinkRow href="/me/edit" label="プロフィールを直す" /><LinkRow href="/me/photo" label="写真を用意する" /><Held u={u} /><Leave /></Empty></>);
   }
   if (stage !== 'age_pending') return back(c, HOME[stage]);
   return Bare(c, '確認中', <>{notice}<Empty title="書類の画像を受け取りました"><p>通常24時間以内に確認し、終わったらメールでお知らせします。画像は確認のあとすぐに消します。</p><LinkRow href="/me/photo" label="待っている間に写真を用意する" /><Held u={u} /><Leave /></Empty></>);
 });
 /** 使えない間も、返金と同意の取り消しはできるようにする。 */
-const Held = ({ u }: { u: User }) => <>{u.gender === 'm' && u.admitted_at ? <LinkRow href="/me/pay" label="お支払いと返金" /> : null}{u.talk_ok ? <LinkRow href="/me/privacy" label="会話を残すことへの同意を見直す" /> : null}</>;
+const Held = ({ u }: { u: User }) => <>{u.gender === 'm' && u.admitted_at ? <LinkRow href="/me/pay" label="お支払いと返金" /> : null}{u.talk_ok ? <LinkRow href="/me/privacy" label="会話のデータを使うことへの同意を見直す" /> : null}</>;
 const Leave = () => <p class="subs"><a class="sub" href="/me/leave">退会する</a></p>;
 
 // ---- さがす ----
@@ -276,8 +279,8 @@ member.post('/u/:id/report', async (c) => {
   if (!(await S.rateLimit(d, 'report:' + u.id, 10, 86400000))) return ReportForm(c, r, '今日の通報の上限に達しました。急ぐときは警察相談専用電話 #9110 へご相談ください。');
   const id = randomId(), detail = String(f.detail ?? '').trim().slice(0, 500);
   const last = LIMITS.reportEvidence.find((n) => String(n) === f.attach), talk = last && r.match_id ? await S.evidence(d, u.id, r.match_id, last, Number(f.near) || 0) : null;
-  await S.run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,match_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-    id, u.id, r.id, r.member_no, r.email_hash, cat, detail ? await d.keys.seal('report:' + id, detail) : null, talk ? JSON.stringify(talk) : null, talk ? r.match_id : null, d.now());
+  await d.db.batch([S.noUse(d, u.id, r.email_hash), d.db.prepare('INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,match_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(
+    id, u.id, r.id, r.member_no, r.email_hash, cat, detail ? await d.keys.seal('report:' + id, detail) : null, talk ? JSON.stringify(talk) : null, talk ? r.match_id : null, d.now())]);
   if (f.block) await S.block(d, u.id, r);
   const tell = S.tellReports(d).catch(() => console.error('report notice failed')); // 送れなければ、定期処理がもう一度送る
   if (d.later) d.later(tell); else await tell;
@@ -332,7 +335,7 @@ async function Room(c: C, mid: string, bad?: string, draft?: string) {
     <main>
       <details class="roomtools"><summary><span class="ava"><Face c={r} clear={!!r.clear_ok} /></span><span>{ageBand(r.birth_year, d.now())}・{r.area.replace(/\(.*/, '')}</span><small>写真の許可・会話を終える</small></summary>
         <form method="post" action={`/talk/${mid}/photo`}><p>{mine ? (grant ? '相手に、はっきりした写真を見せています。' : '相手には、ぼかした写真だけが見えています。') : '写真はまだ登録していません。'}</p>{mine ? <button class="btn line small" name="show" value={grant ? 'off' : 'on'}>{grant ? 'ぼかしに戻す' : 'はっきりした写真を見せる'}</button> : <a class="btn line small" href="/me/photo">写真を登録する</a>}</form>
-        <form method="post" action={`/talk/${mid}/end`} data-confirm="会話を終えます。お互いの画面からメッセージが消え、元に戻せません。"><p>会話を終えると、お互いの画面からメッセージが消えます。通報に備えて{LIMITS.endedTalkDays}日だけ保管し、そのあと消します。</p><button class="btn line small">会話を終える</button></form></details>
+        <form method="post" action={`/talk/${mid}/end`} data-confirm="会話を終えます。お互いの画面からメッセージが消え、元に戻せません。"><p>会話を終えると、お互いの画面からメッセージが消えます。通報に備えて{LIMITS.endedTalkDays}日だけ保管し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話のデータを使うことに同意しているため、相手も同意しているときは、画面に出さずに${LIMITS.keptTalkDays}日まで残します。通報やブロックがあった会話は、${LIMITS.endedTalkDays}日で消します。` : null}</p><button class="btn line small">会話を終える</button></form></details>
       {paid && (before || list.length === LIMITS.messagesPerPage) ? <p class="older">{list.length === LIMITS.messagesPerPage ? <a href={`/talk/${mid}?before=${list[0]!.seq}`}>前のメッセージ</a> : <span />}{before ? <a href={`/talk/${mid}`}>最新に戻る</a> : null}</p> : null}
       {before && list.length ? <p class="older"><a href={`/u/${r.id}/report?m=${list[Math.floor(list.length / 2)]!.seq}`}>このあたりの会話を通報する</a></p> : null}
       {paid ? <ol class="msgs" data-chat={before ? undefined : `/talk/${mid}/new`}>{list.length ? <Bubbles list={list} /> : <li class="day">マッチしました。最初のメッセージを送りましょう</li>}</ol>
@@ -450,7 +453,7 @@ const PrivacyPage = async (c: C, bad?: string) => {
     <form method="post" action="/me/privacy" class="form box">
       <label class="switch"><span><b>いいねした相手にだけ表示する</b><small>検索に出なくなります。いいねした相手と、マッチした相手だけが見られます</small></span><input type="checkbox" name="hidden" value="1" checked={!!u.hidden} /></label>
       <label class="switch"><span><b>お知らせをメールで受け取る</b><small>1日1通までです。件名は「お知らせがあります」で、内容は書きません</small></span><input type="checkbox" name="notify" value="1" checked={!!u.notify} /></label>
-      {d.config.talkUse ? <label class="switch"><span><b>終わった会話を残すことに同意する</b><small>使う目的: {d.config.talkUse}。二人とも同意した会話だけを、終わってから{LIMITS.keptTalkDays}日まで残します。同意しなくても、サービスは同じように使えます。外すと、残していた会話はすぐに消えます</small></span><input type="checkbox" name="talk_ok" value="1" checked={u.talk_ok === d.config.talkUse} /></label> : null}
+      <TalkUse use={d.config.talkUse} on={u.talk_ok === d.config.talkUse} />
       <button class="btn wide">保存する</button></form>
     <div class="box"><h2>知人に見せない</h2><p>知っている人のメールアドレスを入れておくと、その人が登録していても、あなたのことは表示されません。その人が登録しているかどうかは、お知らせしません。すでにマッチしている方には効きません。見せたくないときは、会話を終えるかブロックしてください。アドレスは元に戻せない形に変えて保存します。</p>
       <form method="post" action="/me/contacts" class="form"><label for="email">知人のメールアドレス</label><input id="email" name="email" type="email" required autocomplete="off" /><button class="btn line wide">追加する</button></form>
@@ -458,7 +461,7 @@ const PrivacyPage = async (c: C, bad?: string) => {
 };
 member.get('/me/privacy', (c) => PrivacyPage(c));
 member.post('/me/privacy', async (c) => {
-  const f = await c.req.parseBody(), d = c.get('deps'), u = c.get('user'), ok = d.config.talkUse && f.talk_ok ? d.config.talkUse : null;
+  const f = await c.req.parseBody(), d = c.get('deps'), u = c.get('user'), ok = talkOk(d, f.talk_ok);
   await d.db.batch([
     d.db.prepare('UPDATE users SET hidden=?1, notify=?2, talk_ok=?3 WHERE id=?4').bind(f.hidden ? 1 : 0, f.notify ? 1 : 0, ok, u.id),
     ...(ok ? [] : [S.dropKept(d, u.id)]), // 取り消したら、残していた会話をその場で消す
@@ -513,7 +516,7 @@ member.post('/me/pay/cancel', async (c) => { await S.run(c.get('deps'), "UPDATE 
 member.get('/me/leave', async (c) => {
   const d = c.get('deps'), u = c.get('user'), next = await nextPayment(d, u), open = await openPayment(d, u.id), paid = u.gender === 'm' && (u.paid_until ?? 0) > d.now();
   return Bare(c, '退会', <><h2>退会すると、すぐに消えるもの</h2><ul class="notes"><li>プロフィールと写真</li><li>いいねとマッチ</li><li>メールアドレス</li></ul>
-    <h2>{LIMITS.endedTalkDays}日後に消えるもの</h2><p>メッセージは、お互いの画面からすぐに消えます。相手が通報できるように、会員番号、ニックネーム、アドレスの照合用の値と一緒に{LIMITS.endedTalkDays}日だけ残し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話を残すことに同意しているため、相手も同意している会話は${LIMITS.keptTalkDays}日まで残ります。残したくないときは、先に「公開範囲とお知らせ」で同意を外してください。` : null}</p>
+    <h2>{LIMITS.endedTalkDays}日後に消えるもの</h2><p>メッセージは、お互いの画面からすぐに消えます。相手が通報できるように、会員番号、ニックネーム、アドレスの照合用の値と一緒に{LIMITS.endedTalkDays}日だけ残し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話のデータを使うことに同意しているため、相手も同意している会話は${LIMITS.keptTalkDays}日まで残ります。残したくないときは、先に「公開範囲とお知らせ」で同意を外してください。` : null}</p>
     <p>障害に備えた控えも、消してから最長30日でなくなります。通報を受けている場合は、その記録だけが解決から90日残ります。{u.gender === 'm' ? '支払いの記録は、会員番号と金額と日付だけを残します。' : ''}元に戻すことはできません。</p>
     {paid ? <p class="flash bad">{dayLabel(next ? next.period_start! : u.paid_until!)}まで利用できます。いま退会しても、使い始めた期間の残りは返金しません。</p> : null}
     {next ? <p class="flash bad">{dayLabel(next.period_start!)}からの分は、始まる前なので全額を返金します。退会のあとに、返金先を書く画面を案内します。</p> : null}

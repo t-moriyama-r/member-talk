@@ -2,6 +2,7 @@ import { DAY, LIMITS } from './config.ts';
 import { ASK, DUE } from './billing.ts';
 import { randomId } from './crypto.ts';
 import type { Deps, User } from './deps.ts';
+import { consented, countTalks } from './stats.ts';
 import { all, counts, dropFiles, dropLater, notifyMail, run, setSetting, setting, tellDigest, tellReports, trySend } from './store.ts';
 import { jstDay } from './util.ts';
 
@@ -37,6 +38,8 @@ export async function housekeeping(d: Deps): Promise<void> {
   const hourly = new Date(now).getUTCMinutes() < 10;
   if (hourly) { const c = await counts(d); await setSetting(d, 'counts', JSON.stringify({ women: c.women, men: c.men, at: now })); }
 
+  // 残している会話の同意を1件ずつ見直すので、1時間に1回だけにする。同意の取り消しは、押したときにその場で消している
+  const hourNo = String(Math.floor(now / 3600000)), sweep = (await setting(d, 'sweep')) !== hourNo;
   await d.db.batch([
     d.db.prepare("UPDATE payments SET status='expired' WHERE status='waiting' AND expires_at<=?").bind(now),
     d.db.prepare('DELETE FROM sessions WHERE expires_at<=?').bind(now),
@@ -45,9 +48,7 @@ export async function housekeeping(d: Deps): Promise<void> {
     d.db.prepare('DELETE FROM banned WHERE until<=?').bind(now),
     d.db.prepare("DELETE FROM reports WHERE (status='closed' AND closed_at<?1) OR created_at<?2").bind(now - LIMITS.evidenceDays * DAY, now - LIMITS.openReportDays * DAY),
     // 終わった会話。7日を超えて残すのは、使う目的を示して、二人とも別に同意した分だけ。通報された会話と、どちらかがブロックした会話は残さない(ブロックの一覧から相手をたどれるため)
-    d.db.prepare(`DELETE FROM matches WHERE ended_at<?1 AND NOT (?2<>'' AND ended_at>=?3
-        AND (SELECT talk_ok FROM users WHERE id=a_id) IS ?2 AND (SELECT talk_ok FROM users WHERE id=b_id) IS ?2 AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.match_id=matches.id)
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.from_id=a_id AND b.to_id=b_id) OR (b.from_id=b_id AND b.to_id=a_id)))`).bind(now - LIMITS.endedTalkDays * DAY, d.config.talkUse, now - LIMITS.keptTalkDays * DAY),
+    ...(sweep ? [d.db.prepare(`DELETE FROM matches WHERE ended_at<?1 AND NOT (ended_at>=?3 AND ${consented('?2')})`).bind(now - LIMITS.endedTalkDays * DAY, d.config.talkUse, now - LIMITS.keptTalkDays * DAY), d.db.prepare("INSERT INTO settings (k,v) VALUES ('sweep',?1) ON CONFLICT(k) DO UPDATE SET v=?1").bind(hourNo)] : []),
     // 退会した人の番号など。7日で消し、残す会話があれば、だれの会話か分からない行だけを残す
     d.db.prepare("DELETE FROM users WHERE status='left' AND left_at<?1 AND NOT EXISTS (SELECT 1 FROM matches WHERE a_id=users.id OR b_id=users.id)").bind(now - LIMITS.endedTalkDays * DAY),
     d.db.prepare("DELETE FROM profiles WHERE user_id IN (SELECT id FROM users WHERE status='left' AND left_at<?1)").bind(now - LIMITS.endedTalkDays * DAY),
@@ -100,6 +101,8 @@ export async function housekeeping(d: Deps): Promise<void> {
     await notifyMail(d, u, DUE, `ご利用期限は${jstDay(u.paid_until!).replaceAll('-', '/')}です。\n自動更新はありません。続ける場合は、ログインしてお手続きください。`);
     budget--;
   }
+
+  await countTalks(d).catch(() => console.error('talk count failed')); // 数えられなければ、次の回にやり直す
 
   // 新着のお知らせは1人1日1通まで。朝9時から夜9時の間だけ送る
   const hour = Number(new Date(now + 9 * 3600000).getUTCHours());

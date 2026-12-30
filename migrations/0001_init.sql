@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS users_search ON users (gender, status, age_status, seen_day DESC, id);
+CREATE INDEX IF NOT EXISTS users_left_hash ON users (left_hash) WHERE left_hash IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS profiles (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -111,11 +112,16 @@ CREATE TABLE IF NOT EXISTS matches (
   created_at INTEGER NOT NULL,
   last_at INTEGER NOT NULL,
   last_sender TEXT,                    -- 未読の判定用。メッセージの表を読まずに済む
+  counted TEXT,                        -- 統計に数え終えた印。本文が壊れた会話には 'skip' を入れる
+  no_use INTEGER NOT NULL DEFAULT 0,   -- データとして使わず、7日で消す会話。通報かブロックがあったとき、どちらかが18歳未満か強制退会だったとき、本文が壊れているとき
   CHECK (a_id < b_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS matches_pair ON matches (a_id, b_id) WHERE ended_at IS NULL;
 CREATE INDEX IF NOT EXISTS matches_a ON matches (a_id);
 CREATE INDEX IF NOT EXISTS matches_b ON matches (b_id);
+CREATE INDEX IF NOT EXISTS matches_uncounted ON matches (ended_at) WHERE ended_at IS NOT NULL AND counted IS NULL;
+-- 二人とも同意した会話を数えた、月ごとの合計。だれの会話かを示すものは持たない
+CREATE TABLE IF NOT EXISTS talk_stats (month TEXT NOT NULL, k TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (month, k));
 CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
