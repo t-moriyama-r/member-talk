@@ -4,7 +4,7 @@ import { defaultConfig, LIMITS } from '../src/config.ts';
 import { housekeeping } from '../src/cron.ts';
 import { kit } from './kit.ts';
 
-const use = { ...defaultConfig, talkUse: '使いやすさの改善' };
+const use = { ...defaultConfig, talkUse: '使いやすさの改善' }, off = { ...defaultConfig, talkUse: '' };
 const talks = (k: Awaited<ReturnType<typeof kit>>) => k.q('SELECT * FROM messages').length;
 
 test('TC-120 論理削除: 会話を終えると両方の画面から消え、行は印を付けて残る。同意がなければ7日で消える', async () => {
@@ -13,11 +13,11 @@ test('TC-120 論理削除: 会話を終えると両方の画面から消え、�
 });
 test('TC-121 会話を残すのは、二人とも別に同意した分だけ。同意は最初は外れていて、目的が決まるまで画面に出ない', async () => {
   const k = await kit(), f = await k.person('f'), m = await k.person('m'), g = await k.person('f'), ids = [await k.match(f, m), await k.match(g, m)]; for (const [p, id] of [[f, ids[0]], [g, ids[1]]] as const) await p.req(`/talk/${id}`, { text: 'a' });
-  assert.ok(!(await f.req('/me/privacy')).text.includes('talk_ok')); await f.req('/me/privacy', { talk_ok: '1' }); assert.equal(f.row().talk_ok, null, '目的がないうちは、送られても同意にしない');
+  k.over.config = off; assert.ok(!(await f.req('/me/privacy')).text.includes('talk_ok')); await f.req('/me/privacy', { talk_ok: '1' }); assert.equal(f.row().talk_ok, null, '目的がないうちは、送られても同意にしない');
   k.over.config = use; const t = (await f.req('/me/privacy')).text; assert.match(t, /使いやすさの改善/); assert.ok(!/name="talk_ok"[^>]*checked/.test(t));
   await f.req('/me/privacy', { talk_ok: '1' }); await m.req('/me/privacy', { talk_ok: '1' }); for (const [p, id] of [[f, ids[0]], [g, ids[1]]] as const) await p.req(`/talk/${id}/end`, {}); k.tick(8 * k.DAY); await housekeeping(k.deps());
   assert.deepEqual(k.q('SELECT id FROM matches').map((x) => x.id), [ids[0]], '片方だけの同意では残さない'); assert.equal((await f.req(`/talk/${ids[0]}`)).status, 403, '残していても、画面には出ない');
-  k.over.config = defaultConfig; await housekeeping(k.deps()); assert.equal(talks(k), 0, '目的を取り下げたら残さない');
+  k.over.config = off; await housekeeping(k.deps()); assert.equal(talks(k), 0, '目的を取り下げたら残さない');
 });
 test('TC-122 会話の同意を取り消すと、残していた会話も消える。期限が来ても消える', async () => {
   for (const how of ['取り消し', '期限']) {

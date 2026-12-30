@@ -3,6 +3,7 @@ import type { Child } from 'hono/jsx';
 import { addReceipt, askRefund, confirmFromReceipts, confirmPayment, giveBack, locked, recheck, recordRefund, resume, suspend, type Payment, type Receipt, type Refund } from '../billing.ts';
 import { AGE_REJECT, DAY, LIMITS, REPORT_CATEGORIES } from '../config.ts';
 import type { AppEnv, C, User } from '../deps.ts';
+import { talkStats, type Month } from '../stats.ts';
 import * as S from '../store.ts';
 import { ageBand, dateTimeLabel, dayLabel, jstDay, pick, yen } from '../util.ts';
 import { Empty, Flash, Page, Rows } from '../views/ui.tsx';
@@ -17,7 +18,7 @@ admin.use('*', async (c, next) => {
   await next();
 });
 
-const MENU = [['/admin', 'やること'], ['/admin/age', '年齢確認'], ['/admin/photos', '写真'], ['/admin/payments', '入金'], ['/admin/queue', '順番待ち'], ['/admin/reports', '通報'], ['/admin/member', '会員'], ['/admin/settings', '設定'], ['/admin/log', '記録']] as const;
+const MENU = [['/admin', 'やること'], ['/admin/age', '年齢確認'], ['/admin/photos', '写真'], ['/admin/payments', '入金'], ['/admin/queue', '順番待ち'], ['/admin/reports', '通報'], ['/admin/member', '会員'], ['/admin/stats', '統計'], ['/admin/settings', '設定'], ['/admin/log', '記録']] as const;
 const Shell = (c: C, on: string, title: string, body: Child, bad?: string | null) => c.html(
   <Page config={c.get('deps').config} wide cls="adm"><header class="admhead"><b>管理</b><nav>{MENU.map(([h, t]) => <a href={h} class={on === h ? 'on' : ''}>{t}</a>)}</nav></header><main class="pad"><h1>{title}</h1><Flash text={bad} bad />{body}</main></Page>, bad ? 400 : 200);
 const back = (c: C, to: string) => c.redirect(to, 303);
@@ -245,6 +246,23 @@ admin.post('/member/:no', async (c) => {
   if (u && act === 'recheck' && (await recheck(d, u.id))) await S.audit(d, c.get('admin'), '書類の出し直しを頼んだ', no);
   if (u && (act === 'resume' || act === 'warned') && (await resume(d, u.id, act === 'resume'))) await S.audit(d, c.get('admin'), act === 'resume' ? '利用を再開した(違反なし)' : '利用を再開した(違反あり)', no);
   return back(c, `/admin/member?no=${no}`);
+});
+
+// ---- 統計。会話の本文と、会員が分かるものは出さない ----
+const share = (n = 0, all = 0) => (all ? `${Math.round((n / all) * 100)}%` : '-');
+const STATS: [string, [string, (v: Month['v']) => string][]][] = [
+  ['会話', [['数えた会話', (v) => `${v.talks ?? 0}件`], ['メッセージがなかった', (v) => share(v.empty, v.talks)], ['返事があった', (v) => share(v.replied, (v.talks ?? 0) - (v.empty ?? 0))]]],
+  ['1件のメッセージの数', [['1〜9通', 'n0'], ['10〜49通', 'n1'], ['50通以上', 'n2']].map(([t, k]) => [t!, (v) => share(v[k!], (v.talks ?? 0) - (v.empty ?? 0))])],
+  ['続いた日数', [['1日未満', 'd0'], ['1〜6日', 'd1'], ['7〜29日', 'd2'], ['30日以上', 'd3']].map(([t, k]) => [t!, (v) => share(v[k!], (v.talks ?? 0) - (v.empty ?? 0))])],
+  ['最初の1通と、返事があった割合', [['20字まで', 'len0'], ['21〜100字', 'len1'], ['101字以上', 'len2'], ['質問あり', 'ask1'], ['質問なし', 'ask0']].map(([t, k]) => [t!, (v) => share(v[k + 'r'], v[k!])])],
+  ['送った時間', [['0〜5時', 'h0'], ['6〜11時', 'h1'], ['12〜17時', 'h2'], ['18〜23時', 'h3']].map(([t, k]) => [t!, (v) => share(v[k!], v.messages)])],
+];
+admin.get('/stats', async (c) => {
+  const d = c.get('deps'), { months, few } = await talkStats(d);
+  return Shell(c, '/admin/stats', '統計', <><p>二人とも同意した会話を、終わって{LIMITS.endedTalkDays}日たってから機械で数えています。会話の本文は見られません。月は、会話が終わった月です。</p>
+    {!d.config.talkUse ? <p class="flash">会話のデータを使う目的が空のため、同意の欄を出していません。新しく数えることもありません。</p> : null}
+    {few ? <p class="flash">数えた会話が{LIMITS.statsMinTalks}件より少ない月は、だれのことか分かるおそれがあるため出していません。</p> : null}
+    {months.length ? <div class="scroll"><table class="stats"><thead><tr><th>項目</th>{months.map((m) => <th>{m.month.replace('-', '/')}</th>)}</tr></thead>{STATS.map(([title, rows]) => <tbody><tr><th colspan={months.length + 1}>{title}</th></tr>{rows.map(([t, f]) => <tr><td>{t}</td>{months.map((m) => <td>{f(m.v)}</td>)}</tr>)}</tbody>)}</table></div> : <Empty title="出せる数字はまだありません" />}</>);
 });
 
 // ---- 設定と記録 ----

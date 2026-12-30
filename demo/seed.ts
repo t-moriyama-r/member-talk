@@ -73,6 +73,10 @@ export async function seed(d: Deps, pics: Pics): Promise<Seeded> {
   for (const [who, text] of [['misaki', 'はじめまして。いいねをありがとうございます。'], ['misaki', 'プロフィールに旅行が好きとあったので、お話ししてみたいと思いました。最近どこか行かれましたか？']] as const) { await sendMessage(d, ids[who]!, match, text); t += 120000; }
   for (const [who, text] of [['m3', 'よかったら投資の勉強会に来ませんか'], ['f2', 'そういうお話は遠慮します'], ['m3', '一度だけでいいので。会場は新宿です']] as const) { await sendMessage(d, ids[who]!, m2, text); t += 300000; }
   d.now = back;
+  // 統計の画面の見本。試作版だけの架空の数字
+  const lastMonths = [1, 2].map((i) => { const x = new Date(now + 9 * 3600000); return new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() - i, 1)).toISOString().slice(0, 7); });
+  for (const [i, v] of [{ talks: 42, empty: 6, replied: 24, n0: 17, n1: 13, n2: 6, d0: 9, d1: 12, d2: 11, d3: 4, len0: 12, len0r: 5, len1: 19, len1r: 15, len2: 5, len2r: 4, ask0: 15, ask0r: 7, ask1: 21, ask1r: 17, messages: 930, h0: 60, h1: 170, h2: 300, h3: 400 },
+    { talks: 31, empty: 5, replied: 16, n0: 14, n1: 9, n2: 3, d0: 8, d1: 9, d2: 7, d3: 2, len0: 10, len0r: 4, len1: 13, len1r: 10, len2: 3, len2r: 2, ask0: 12, ask0r: 5, ask1: 14, ask1r: 11, messages: 610, h0: 45, h1: 110, h2: 195, h3: 260 }].entries()) for (const [k, n] of Object.entries(v)) await run(d, 'INSERT INTO talk_stats (month,k,n) VALUES (?,?,?)', lastMonths[i]!, k, n);
   // 通報と、入金待ちの申込み
   const rid = randomId(), target = (await userById(d, ids.m3!))!;
   await run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,created_at) VALUES (?,?,?,?,?,?,?,?,?)', rid, ids.f2!, target.id, target.member_no, target.email_hash, '勧誘・営業・投資の話',
