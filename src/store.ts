@@ -303,9 +303,10 @@ export const endStatements = (d: Deps, me: string, other: string) => [
   d.db.prepare('DELETE FROM photo_grants WHERE (owner_id=?1 AND viewer_id=?2) OR (owner_id=?2 AND viewer_id=?1)').bind(me, other),
 ];
 /** 相手が登録し直していて、いまの登録と会話が続いているときは、それも終える。 */
-/** 通報やブロックがあった二人の会話に、「データとして使わない」印を付ける。あとでブロックを外しても、通報の記録が消えても、印は残る。相手が登録し直していても、同じアドレスなら両方に付ける。 */
-export const noUse = (d: Deps, me: string, hash: string) => d.db.prepare(`UPDATE matches SET no_use=1 WHERE (a_id=?1 OR b_id=?1)
-  AND EXISTS (SELECT 1 FROM users u WHERE u.id=CASE WHEN matches.a_id=?1 THEN matches.b_id ELSE matches.a_id END AND (u.email_hash=?2 OR u.left_hash=?2))`).bind(me, hash);
+/** 通報やブロックがあった二人の会話に、「データとして使わない」印を付ける。あとでブロックを外しても、通報の記録が消えても、印は残る。どちらかが登録し直していても、同じアドレスなら両方の会話に付ける。 */
+export const noUse = (d: Deps, me: string, hash: string) => d.db.prepare(`WITH me AS (SELECT id FROM users WHERE id=?1 OR left_hash=(SELECT email_hash FROM users WHERE id=?1)),
+  you AS (SELECT id FROM users WHERE email_hash=?2 OR left_hash=?2)
+  UPDATE matches SET no_use=1 WHERE (a_id IN (SELECT id FROM me) AND b_id IN (SELECT id FROM you)) OR (a_id IN (SELECT id FROM you) AND b_id IN (SELECT id FROM me))`).bind(me, hash);
 export const block = async (d: Deps, me: string, r: Reportable) => { const now = await one<{ id: string }>(d, 'SELECT id FROM users WHERE email_hash=? AND id<>?', r.email_hash, r.id); return d.db.batch([...(now ? endStatements(d, me, now.id) : []), noUse(d, me, r.email_hash), d.db.prepare('INSERT OR IGNORE INTO blocks (id,from_id,to_hash,to_id,label,at) VALUES (?,?,?,?,?,?)').bind(randomId(), me, r.email_hash, r.id, r.nickname, d.now()), ...endStatements(d, me, r.id)]); };
 
 /** 会話を残すことへの同意を取り消した人の、7日を過ぎた会話を消す。 */
@@ -354,10 +355,11 @@ export async function dropFiles(d: Deps, keys: (string | null | undefined)[]): P
 }
 
 // ---- 退会 ----
-export const banning = (d: Deps, emailHash: string) => d.db.prepare('INSERT OR REPLACE INTO banned (email_hash,until) VALUES (?,?)').bind(emailHash, d.now() + LIMITS.banDays * DAY);
-/** 運営の判断で登録を止める(18歳未満、強制退会など)。その人の会話は、ほかの相手との分も、データとして使わない。 */
-export const ban = (d: Deps, emailHash: string) => d.db.batch([banning(d, emailHash),
-  d.db.prepare('UPDATE matches SET no_use=1 WHERE a_id IN (SELECT id FROM users WHERE email_hash=?1 OR left_hash=?1) OR b_id IN (SELECT id FROM users WHERE email_hash=?1 OR left_hash=?1)').bind(emailHash)]);
+/** 登録し直しを止める。その人の会話は、ほかの相手との分も、データとして使わない。退会の文より前に入れる */
+export const banning = (d: Deps, emailHash: string) => [d.db.prepare('INSERT OR REPLACE INTO banned (email_hash,until) VALUES (?,?)').bind(emailHash, d.now() + LIMITS.banDays * DAY),
+  d.db.prepare('UPDATE matches SET no_use=1 WHERE a_id IN (SELECT id FROM users WHERE email_hash=?1 OR left_hash=?1) OR b_id IN (SELECT id FROM users WHERE email_hash=?1 OR left_hash=?1)').bind(emailHash)];
+/** 運営の判断で登録を止める(18歳未満、強制退会など) */
+export const ban = (d: Deps, emailHash: string) => d.db.batch(banning(d, emailHash));
 const filesOf = async (d: Deps, id: string) => (await all<{ k: string }>(d, `SELECT file_key AS k FROM age_checks WHERE user_id=?1 AND file_key IS NOT NULL
     UNION SELECT clear_key FROM photos WHERE user_id=?1`, id)).map((f) => f.k);
 const clean = (d: Deps, id: string, files: string[]) => [

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS users_search ON users (gender, status, age_status, seen_day DESC, id);
+CREATE INDEX IF NOT EXISTS users_left_hash ON users (left_hash) WHERE left_hash IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS profiles (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

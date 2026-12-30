@@ -197,7 +197,7 @@ export async function leave(d: Deps, me: User, link: (id: string) => string): Pr
     const p = await nextPayment(d, u), claims = [...(p ? [await claim(d, u, p, null, u.member_no, p.amount)] : [])];
     for (const x of await partsOf(d, u.member_no)) claims.push(await claim(d, u, null, x.id, u.member_no, x.amount));
     const { list, files } = await leaving(d, u.id);
-    return { out: { u, files }, list: [...claims.flatMap((c) => c.list), ...(u.status === 'suspended' ? [banning(d, u.email_hash)] : []), ...list] };
+    return { out: { u, files }, list: [...claims.flatMap((c) => c.list), ...(u.status === 'suspended' ? banning(d, u.email_hash) : []), ...list] };
   });
   // 二度押しや、答えだけが届かなかったときも、番地は必ず画面に出す
   const asks = await all<{ id: string; amount: number }>(d, 'SELECT id,amount FROM refunds WHERE member_no=? AND sent_at IS NULL AND done_at IS NULL ORDER BY created_at, id', me.member_no);

@@ -29,7 +29,8 @@ export async function measure(d: Deps, id: string): Promise<Record<string, numbe
 export async function countTalks(d: Deps): Promise<void> {
   const use = d.config.talkUse, old = d.now() - LIMITS.endedTalkDays * DAY; if (!use) return;
   for (const t of await all<{ id: string; ended_at: number }>(d, `SELECT id, ended_at FROM matches INDEXED BY matches_uncounted WHERE ended_at IS NOT NULL AND ended_at<?1 AND counted IS NULL AND ${consented('?2')} ORDER BY ended_at LIMIT ?3`, old, use, LIMITS.talksPerRun)) {
-    const mark = randomId(), v = await measure(d, t.id);
+    const mark = randomId(), v = await measure(d, t.id).catch(() => undefined);
+    if (v === undefined) { console.error('talk count failed'); continue; } // データベースの不調。印を付けずに残し、次の回にやり直す
     // 本文が壊れた会話は、使えないので数えずに消す。ほかの会話は続けて数える
     if (!v) { await run(d, "UPDATE matches SET counted='skip', no_use=1 WHERE id=? AND counted IS NULL", t.id); continue; }
     await d.db.batch([
@@ -44,7 +45,9 @@ export interface Month { month: string; v: Record<string, number> }
 export const talked = (v: Month['v']) => (v.talks ?? 0) - (v.empty ?? 0);
 /** 管理画面に出す数字。会話が少ない月と、まだ数え終わっていない月は出さない。1件増えるたびの変化から、だれのことか分かるのを防ぐ */
 export async function talkStats(d: Deps): Promise<{ months: Month[]; few: number }> {
-  const upto = jstDay(d.now() - LIMITS.statsWaitDays * DAY).slice(0, 7);
+  // まだ数えていない会話が残っている月と、それより後の月も出さない
+  const use = d.config.talkUse, left = await one<{ at: number | null }>(d, `SELECT MIN(ended_at) AS at FROM matches INDEXED BY matches_uncounted WHERE ended_at IS NOT NULL AND ended_at<?1 AND counted IS NULL AND ${consented('?2')}`, d.now() - LIMITS.endedTalkDays * DAY, use);
+  const upto = [jstDay(d.now() - LIMITS.statsWaitDays * DAY), ...(left?.at ? [jstDay(left.at)] : [])].sort()[0]!.slice(0, 7);
   const rows = await all<{ month: string; k: string; n: number }>(d, "SELECT month,k,n FROM talk_stats WHERE month IN (SELECT month FROM talk_stats WHERE k='talks' AND month<? ORDER BY month DESC LIMIT 12) ORDER BY month DESC", upto), by = new Map<string, Month>();
   for (const r of rows) { if (!by.has(r.month)) by.set(r.month, { month: r.month, v: {} }); by.get(r.month)!.v[r.k] = r.n; }
   const months = [...by.values()].filter((m) => talked(m.v) >= LIMITS.statsMinTalks);
