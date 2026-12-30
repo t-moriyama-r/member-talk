@@ -16,7 +16,7 @@ export const member = new Hono<AppEnv>();
 const ALWAYS = /^\/(home|logout|me\/leave|start\/status)$/;
 const STEP: Record<S.Stage, RegExp> = {
   basic: /^\/start\/basic$/, profile: /^\/start\/profile$/, privacy: /^\/start\/privacy$/, age: /^\/(start\/age|me\/(pay(\/.*)?|privacy|contacts(\/.*)?))$/,
-  age_pending: /^\/(start\/status|me\/(photo(\/delete)?|pay(\/.*)?|privacy|contacts(\/.*)?))$/, waiting: /^\/(start\/status|me\/photo(\/delete)?|me\/edit)$/, suspended: /^\/(start\/status|me\/(pay(\/.*)?|privacy|contacts(\/.*)?))$/, ready: /^/,
+  age_pending: /^\/(start\/status|me\/(photo(\/delete)?|pay(\/.*)?|privacy|contacts(\/.*)?))$/, waiting: /^\/(start\/status|me\/(photo(\/delete)?|edit|privacy|contacts(\/.*)?))$/, suspended: /^\/(start\/status|me\/(pay(\/.*)?|privacy|contacts(\/.*)?))$/, ready: /^/,
 };
 const HOME: Record<S.Stage, string> = {
   basic: '/start/basic', profile: '/start/profile', privacy: '/start/privacy', age: '/start/age', age_pending: '/start/status', waiting: '/start/status', suspended: '/start/status', ready: '/search',
@@ -129,8 +129,8 @@ member.post('/start/privacy', async (c) => {
   await S.run(d, 'UPDATE users SET hidden=?, talk_ok=?, privacy_at=? WHERE id=?', f.hidden ? 1 : 0, talkOk(d, f.talk_ok), d.now(), u.id);
   return back(c, '/start/age');
 });
-/** 同意は、そのとき画面に出ていた「使う目的」の文で残す */
-const talkOk = (d: Deps, on: unknown) => (d.config.talkUse && on ? d.config.talkUse : null);
+/** 画面に出ていた「使う目的」が、いまの目的と同じときだけ同意にする。古い画面から送られた同意は受け取らない */
+const talkOk = (d: Deps, shown: unknown) => (d.config.talkUse && shown === d.config.talkUse ? d.config.talkUse : null);
 const addContact = async (d: Deps, me: string, email: string) => S.run(d, 'INSERT OR IGNORE INTO hidden_contacts (id,user_id,email_hash,hint) VALUES (?,?,?,?)', randomId(), me, await d.keys.hash('email', email), maskEmail(email));
 
 member.get('/start/age', async (c) => {
@@ -174,7 +174,7 @@ member.get('/start/status', async (c) => {
   if (stage === 'waiting') {
     const n = (await S.one<{ n: number }>(d, `SELECT COUNT(*) AS n FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.gender='m' AND u.status='active' AND u.age_status='approved' AND u.admitted_at IS NULL AND u.queued_at<=?`, u.queued_at))!.n;
     return Bare(c, '順番待ち', <>{notice}<Empty title={`あなたの順番は${n}番目です`}><p>年齢確認は終わっています。男女の人数をそろえるため、女性の会員が増えたら、登録の早い順にご案内します。準備ができたらメールでお知らせします。</p><p>お待ちの間、料金はかかりません。</p>
-      <LinkRow href="/me/edit" label="プロフィールを直す" /><LinkRow href="/me/photo" label="写真を用意する" /><Leave /></Empty></>);
+      <LinkRow href="/me/edit" label="プロフィールを直す" /><LinkRow href="/me/photo" label="写真を用意する" /><Held u={u} /><Leave /></Empty></>);
   }
   if (stage !== 'age_pending') return back(c, HOME[stage]);
   return Bare(c, '確認中', <>{notice}<Empty title="書類の画像を受け取りました"><p>通常24時間以内に確認し、終わったらメールでお知らせします。画像は確認のあとすぐに消します。</p><LinkRow href="/me/photo" label="待っている間に写真を用意する" /><Held u={u} /><Leave /></Empty></>);
@@ -279,8 +279,8 @@ member.post('/u/:id/report', async (c) => {
   if (!(await S.rateLimit(d, 'report:' + u.id, 10, 86400000))) return ReportForm(c, r, '今日の通報の上限に達しました。急ぐときは警察相談専用電話 #9110 へご相談ください。');
   const id = randomId(), detail = String(f.detail ?? '').trim().slice(0, 500);
   const last = LIMITS.reportEvidence.find((n) => String(n) === f.attach), talk = last && r.match_id ? await S.evidence(d, u.id, r.match_id, last, Number(f.near) || 0) : null;
-  await S.run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,match_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-    id, u.id, r.id, r.member_no, r.email_hash, cat, detail ? await d.keys.seal('report:' + id, detail) : null, talk ? JSON.stringify(talk) : null, talk ? r.match_id : null, d.now());
+  await d.db.batch([S.noUse(d, u.id, r.id), d.db.prepare('INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,match_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(
+    id, u.id, r.id, r.member_no, r.email_hash, cat, detail ? await d.keys.seal('report:' + id, detail) : null, talk ? JSON.stringify(talk) : null, talk ? r.match_id : null, d.now())]);
   if (f.block) await S.block(d, u.id, r);
   const tell = S.tellReports(d).catch(() => console.error('report notice failed')); // 送れなければ、定期処理がもう一度送る
   if (d.later) d.later(tell); else await tell;
@@ -335,7 +335,7 @@ async function Room(c: C, mid: string, bad?: string, draft?: string) {
     <main>
       <details class="roomtools"><summary><span class="ava"><Face c={r} clear={!!r.clear_ok} /></span><span>{ageBand(r.birth_year, d.now())}・{r.area.replace(/\(.*/, '')}</span><small>写真の許可・会話を終える</small></summary>
         <form method="post" action={`/talk/${mid}/photo`}><p>{mine ? (grant ? '相手に、はっきりした写真を見せています。' : '相手には、ぼかした写真だけが見えています。') : '写真はまだ登録していません。'}</p>{mine ? <button class="btn line small" name="show" value={grant ? 'off' : 'on'}>{grant ? 'ぼかしに戻す' : 'はっきりした写真を見せる'}</button> : <a class="btn line small" href="/me/photo">写真を登録する</a>}</form>
-        <form method="post" action={`/talk/${mid}/end`} data-confirm="会話を終えます。お互いの画面からメッセージが消え、元に戻せません。"><p>会話を終えると、お互いの画面からメッセージが消えます。通報に備えて{LIMITS.endedTalkDays}日だけ保管し、そのあと消します。</p><button class="btn line small">会話を終える</button></form></details>
+        <form method="post" action={`/talk/${mid}/end`} data-confirm="会話を終えます。お互いの画面からメッセージが消え、元に戻せません。"><p>会話を終えると、お互いの画面からメッセージが消えます。通報に備えて{LIMITS.endedTalkDays}日だけ保管し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話のデータを使うことに同意しているため、相手も同意しているときは、画面に出さずに${LIMITS.keptTalkDays}日まで残します。` : null}</p><button class="btn line small">会話を終える</button></form></details>
       {paid && (before || list.length === LIMITS.messagesPerPage) ? <p class="older">{list.length === LIMITS.messagesPerPage ? <a href={`/talk/${mid}?before=${list[0]!.seq}`}>前のメッセージ</a> : <span />}{before ? <a href={`/talk/${mid}`}>最新に戻る</a> : null}</p> : null}
       {before && list.length ? <p class="older"><a href={`/u/${r.id}/report?m=${list[Math.floor(list.length / 2)]!.seq}`}>このあたりの会話を通報する</a></p> : null}
       {paid ? <ol class="msgs" data-chat={before ? undefined : `/talk/${mid}/new`}>{list.length ? <Bubbles list={list} /> : <li class="day">マッチしました。最初のメッセージを送りましょう</li>}</ol>

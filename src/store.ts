@@ -303,7 +303,9 @@ export const endStatements = (d: Deps, me: string, other: string) => [
   d.db.prepare('DELETE FROM photo_grants WHERE (owner_id=?1 AND viewer_id=?2) OR (owner_id=?2 AND viewer_id=?1)').bind(me, other),
 ];
 /** 相手が登録し直していて、いまの登録と会話が続いているときは、それも終える。 */
-export const block = async (d: Deps, me: string, r: Reportable) => { const now = await one<{ id: string }>(d, 'SELECT id FROM users WHERE email_hash=? AND id<>?', r.email_hash, r.id); return d.db.batch([...(now ? endStatements(d, me, now.id) : []), d.db.prepare('INSERT OR IGNORE INTO blocks (id,from_id,to_hash,to_id,label,at) VALUES (?,?,?,?,?,?)').bind(randomId(), me, r.email_hash, r.id, r.nickname, d.now()), ...endStatements(d, me, r.id)]); };
+/** 通報やブロックがあった二人の会話に、「データとして使わない」印を付ける。あとでブロックを外しても、通報の記録が消えても、印は残る。 */
+export const noUse = (d: Deps, a: string, b: string) => d.db.prepare('UPDATE matches SET no_use=1 WHERE a_id=MIN(?1,?2) AND b_id=MAX(?1,?2)').bind(a, b);
+export const block = async (d: Deps, me: string, r: Reportable) => { const now = await one<{ id: string }>(d, 'SELECT id FROM users WHERE email_hash=? AND id<>?', r.email_hash, r.id); return d.db.batch([...(now ? [...endStatements(d, me, now.id), noUse(d, me, now.id)] : []), noUse(d, me, r.id), d.db.prepare('INSERT OR IGNORE INTO blocks (id,from_id,to_hash,to_id,label,at) VALUES (?,?,?,?,?,?)').bind(randomId(), me, r.email_hash, r.id, r.nickname, d.now()), ...endStatements(d, me, r.id)]); };
 
 /** 会話を残すことへの同意を取り消した人の、7日を過ぎた会話を消す。 */
 export const dropKept = (d: Deps, me: string) => d.db.prepare('DELETE FROM matches WHERE (a_id=?1 OR b_id=?1) AND ended_at<?2').bind(me, d.now() - LIMITS.endedTalkDays * DAY);

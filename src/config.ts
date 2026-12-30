@@ -46,7 +46,9 @@ export const LIMITS = {
   endedTalkDays: 7,
   keptTalkDays: 365,     // 二人とも同意した会話を残す日数(仮)。会話が終わってから数える
   talksPerRun: 5,        // 1回の定期処理で数える会話の数(仮)
-  statsMinTalks: 20,     // 数えた会話がこれより少ない月は、管理画面に出さない(仮)
+  statsMinTalks: 20,     // メッセージのあった会話がこれより少ない月は、管理画面に出さない(仮)
+  statsMinPart: 5,       // 割合の元になる会話がこれより少ないときも出さない(仮)
+  statsWaitDays: 10,     // 月が終わってから出すまでの日数。通報に備える7日と、数える時間(仮)
   ownerNoticeMinutes: 10, // 通報の知らせを続けて送る間隔(仮)
   ownerReportsPerDay: { urgent: 5, other: 3 }, // 1日に送る、通報の知らせの数。急ぐもの(18歳未満など)は別に数える。超えた分は、まとめの知らせに入る(仮)
   ownerDigestHours: [9, 18], // 書類や入金の知らせをまとめて送る時刻(日本時間、仮)

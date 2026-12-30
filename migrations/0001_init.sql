@@ -111,12 +111,14 @@ CREATE TABLE IF NOT EXISTS matches (
   created_at INTEGER NOT NULL,
   last_at INTEGER NOT NULL,
   last_sender TEXT,                    -- 未読の判定用。メッセージの表を読まずに済む
-  counted TEXT,                        -- 統計に数え終えた印
+  counted TEXT,                        -- 統計に数え終えた印。読めなかった会話には 'skip' を入れ、二度と開かない
+  no_use INTEGER NOT NULL DEFAULT 0,   -- 通報かブロックがあった会話。データとして使わず、7日で消す
   CHECK (a_id < b_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS matches_pair ON matches (a_id, b_id) WHERE ended_at IS NULL;
 CREATE INDEX IF NOT EXISTS matches_a ON matches (a_id);
 CREATE INDEX IF NOT EXISTS matches_b ON matches (b_id);
+CREATE INDEX IF NOT EXISTS matches_uncounted ON matches (ended_at) WHERE ended_at IS NOT NULL AND counted IS NULL;
 -- 二人とも同意した会話を数えた、月ごとの合計。だれの会話かを示すものは持たない
 CREATE TABLE IF NOT EXISTS talk_stats (month TEXT NOT NULL, k TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (month, k));
 CREATE TABLE IF NOT EXISTS messages (

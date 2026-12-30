@@ -13,21 +13,21 @@ test('TC-120 論理削除: 会話を終えると両方の画面から消え、�
 });
 test('TC-121 会話を残すのは、二人とも別に同意した分だけ。同意は最初は外れていて、目的が決まるまで画面に出ない', async () => {
   const k = await kit(), f = await k.person('f'), m = await k.person('m'), g = await k.person('f'), ids = [await k.match(f, m), await k.match(g, m)]; for (const [p, id] of [[f, ids[0]], [g, ids[1]]] as const) await p.req(`/talk/${id}`, { text: 'a' });
-  k.over.config = off; assert.ok(!(await f.req('/me/privacy')).text.includes('talk_ok')); await f.req('/me/privacy', { talk_ok: '1' }); assert.equal(f.row().talk_ok, null, '目的がないうちは、送られても同意にしない');
+  k.over.config = off; assert.ok(!(await f.req('/me/privacy')).text.includes('talk_ok')); await f.req('/me/privacy', { talk_ok: k.deps().config.talkUse }); assert.equal(f.row().talk_ok, null, '目的がないうちは、送られても同意にしない');
   k.over.config = use; const t = (await f.req('/me/privacy')).text; assert.match(t, /使いやすさの改善/); assert.ok(!/name="talk_ok"[^>]*checked/.test(t));
-  await f.req('/me/privacy', { talk_ok: '1' }); await m.req('/me/privacy', { talk_ok: '1' }); for (const [p, id] of [[f, ids[0]], [g, ids[1]]] as const) await p.req(`/talk/${id}/end`, {}); k.tick(8 * k.DAY); await housekeeping(k.deps());
+  await f.req('/me/privacy', { talk_ok: k.deps().config.talkUse }); await m.req('/me/privacy', { talk_ok: k.deps().config.talkUse }); for (const [p, id] of [[f, ids[0]], [g, ids[1]]] as const) await p.req(`/talk/${id}/end`, {}); k.tick(8 * k.DAY); await housekeeping(k.deps());
   assert.deepEqual(k.q('SELECT id FROM matches').map((x) => x.id), [ids[0]], '片方だけの同意では残さない'); assert.equal((await f.req(`/talk/${ids[0]}`)).status, 403, '残していても、画面には出ない');
-  k.over.config = off; await housekeeping(k.deps()); assert.equal(talks(k), 0, '目的を取り下げたら残さない');
+  k.over.config = off; k.tick(3600000); await housekeeping(k.deps()); assert.equal(talks(k), 0, '目的を取り下げたら残さない');
 });
 test('TC-122 会話の同意を取り消すと、残していた会話も消える。期限が来ても消える', async () => {
   for (const how of ['取り消し', '期限']) {
-    const k = await kit(), f = await k.person('f'), m = await k.person('m'), id = await k.match(f, m); k.over.config = use; await f.req(`/talk/${id}`, { text: 'a' }); for (const p of [f, m]) await p.req('/me/privacy', { talk_ok: '1' }); await f.req(`/talk/${id}/end`, {}); k.tick(8 * k.DAY); await housekeeping(k.deps()); assert.equal(talks(k), 1);
+    const k = await kit(), f = await k.person('f'), m = await k.person('m'), id = await k.match(f, m); k.over.config = use; await f.req(`/talk/${id}`, { text: 'a' }); for (const p of [f, m]) await p.req('/me/privacy', { talk_ok: k.deps().config.talkUse }); await f.req(`/talk/${id}/end`, {}); k.tick(8 * k.DAY); await housekeeping(k.deps()); assert.equal(talks(k), 1);
     if (how === '取り消し') { const s = await k.login(m.email); await s.req('/me/privacy', {}); await housekeeping(k.deps()); assert.equal(talks(k), 0, how); }
     else { k.tick((LIMITS.keptTalkDays - 9) * k.DAY); await housekeeping(k.deps()); assert.equal(talks(k), 1); k.tick(2 * k.DAY); await housekeeping(k.deps()); assert.equal(talks(k), 0, how); }
   }
 });
 test('TC-123 退会した人の会話を残すとき、7日を過ぎたら、だれの会話かを示すものは残らない', async () => {
-  const k = await kit(), f = await k.person('f'), m = await k.person('m', { nickname: 'けすひと' }), id = await k.match(f, m), hash = await k.keys.hash('email', m.email); k.over.config = use; await f.req(`/talk/${id}`, { text: 'a' }); for (const p of [f, m]) await p.req('/me/privacy', { talk_ok: '1' });
+  const k = await kit(), f = await k.person('f'), m = await k.person('m', { nickname: 'けすひと' }), id = await k.match(f, m), hash = await k.keys.hash('email', m.email); k.over.config = use; await f.req(`/talk/${id}`, { text: 'a' }); for (const p of [f, m]) await p.req('/me/privacy', { talk_ok: k.deps().config.talkUse });
   await m.req('/me/leave', { sure: '1' }); k.tick(8 * k.DAY); await housekeeping(k.deps()); assert.equal(talks(k), 1); for (const { name } of k.q("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")) { const s = JSON.stringify(k.q(`SELECT * FROM ${name}`)); for (const x of [hash, 'けすひと']) assert.ok(!s.includes(x), `${name} に残っている`); } assert.ok(!JSON.stringify(k.q('SELECT * FROM users')).includes(m.no), '操作の記録の会員番号から、会話へたどれない');
 });
 test('TC-124 相手が退会しても、7日以内なら会話を添えて通報でき、強制退会で登録し直しも止まる。8日目からは通報できない', async () => {
