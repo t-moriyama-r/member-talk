@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { defaultConfig, LIMITS } from '../src/config.ts';
 import { housekeeping } from '../src/cron.ts';
 import { countTalks, measure } from '../src/stats.ts';
-import { kit, type Kit } from './kit.ts';
+import { jpeg, kit, type Kit } from './kit.ts';
 
 type P = Awaited<ReturnType<Kit['person']>>;
 const sums = (k: Kit) => Object.fromEntries(k.q('SELECT k,n FROM talk_stats').map((r) => [r.k, r.n]));
@@ -39,8 +39,8 @@ test('TC-237 数えている間に同意が外れたら足さない。同時に�
 });
 test('TC-238 管理画面の統計: 数えた会話が少ない月は出さない。会員だけの権限では開けない', async () => {
   const k = await kit(), add = (month: string, o: Record<string, number>) => { for (const [a, n] of Object.entries(o)) k.e.db.prepare('INSERT INTO talk_stats VALUES (?,?,?)').run(month, a, n); };
-  k.tick(2 * k.DAY); assert.match((await k.adm('/admin/stats')).text, /出せる数字はまだありません/); add('2026-12', { talks: LIMITS.statsMinTalks + 4, empty: 5, n0: 7 }); add('2027-01', { talks: 25, empty: 5, replied: 15, n0: 10, n1: 6, n2: 4, d0: 2, d1: 3, d2: 7, d3: 8, len0: 8, len0r: 2, len2: 4, len2r: 4, ask0: 10, ask0r: 1, ask1: 10, ask1r: 9, messages: 200, h0: 10, h1: 30, h2: 110, h3: 50 }); add('2027-02', { talks: 90 });
-  const t = (await k.adm('/admin/stats')).text; assert.ok(t.includes('2027/01')); assert.ok(!t.includes('2026/12'), 'メッセージのない会話は、件数の線に数えない'); assert.ok(!t.includes('2027/02'), '終わっていない月は出さない'); assert.match(t, /20件より少ない月は/); for (const [a, v] of [['数えた会話', '25件'], ['メッセージがなかった', '20%'], ['返事があった', '75%'], ['1〜9通', '50%'], ['10〜49通', '30%'], ['50通以上', '20%'], ['1日未満', '10%'], ['1〜6日', '15%'], ['7〜29日', '35%'], ['30日以上', '40%'], ['20字まで', '25%'], ['101字以上', '-'], ['質問あり', '90%'], ['質問なし', '10%'], ['0〜5時', '5%'], ['6〜11時', '15%'], ['12〜17時', '55%'], ['18〜23時', '25%']]) assert.ok(t.includes(`<td>${a}</td><td>${v}</td>`), a);
+  k.tick(2 * k.DAY); assert.match((await k.adm('/admin/stats')).text, /出せる数字はまだありません/); add('2026-12', { talks: LIMITS.statsMinTalks + 4, empty: 5, n0: 7 }); add('2027-01', { talks: 25, empty: 5, replied: 15, n0: 10, n1: 6, n2: 4, d0: 2, d1: 3, d2: 7, d3: 8, len0: 8, len0r: 2, len1: 5, len1r: 3, len2: 4, len2r: 4, ask0: 10, ask0r: 1, ask1: 10, ask1r: 9, messages: 200, h0: 10, h1: 30, h2: 110, h3: 50 }); add('2027-02', { talks: 90 });
+  const t = (await k.adm('/admin/stats')).text; assert.ok(t.includes('2027/01')); assert.ok(!t.includes('2026/12'), 'メッセージのない会話は、件数の線に数えない'); assert.ok(!t.includes('2027/02'), '終わっていない月は出さない'); assert.match(t, /20件より少ない月は/); for (const [a, v] of [['数えた会話', '25件'], ['メッセージがなかった', '20%'], ['返事があった', '75%'], ['1〜9通', '50%'], ['10〜49通', '30%'], ['50通以上', '20%'], ['1日未満', '10%'], ['1〜6日', '15%'], ['7〜29日', '35%'], ['30日以上', '40%'], ['20字まで', '25%'], ['101字以上', '-'], ['21〜100字', '60%'], ['質問あり', '90%'], ['質問なし', '10%'], ['0〜5時', '5%'], ['6〜11時', '15%'], ['12〜17時', '55%'], ['18〜23時', '25%']]) assert.ok(t.includes(`<td>${a}</td><td>${v}</td>`), a);
   k.e.db.exec("DELETE FROM talk_stats WHERE month<>'2027-01'"); k.e.db.prepare("UPDATE talk_stats SET n=? WHERE k='talks'").run(LIMITS.statsMinTalks + 5); assert.ok((await k.adm('/admin/stats')).text.includes('2027/01')); k.clock.t = Date.parse('2027-02-10T14:59:00Z'); assert.ok((await k.adm('/admin/stats')).text.includes('出せる数字はまだありません'), '月が終わって10日たつまでは出さない'); k.tick(120000);
   assert.ok((await k.adm('/admin/stats')).text.includes('2027/01')); const f = await k.person('f'); assert.equal((await f.req('/admin/stats')).status, 404);
 });
@@ -58,7 +58,7 @@ test('TC-240 通報やブロックがあった会話は、会話を添えない�
 });
 test('TC-241 読めない会話が1件あっても、ほかの会話の集計と、定期のお知らせは止まらない', async () => {
   const k = await kit(), f = await k.person('f'), m = await k.person('m'), g = await k.person('f'), ids = [await k.match(f, m), await k.match(g, m)]; await k.pay(m); for (const [p, id] of [[f, ids[0]], [g, ids[1]]] as const) { await p.req(`/talk/${id}`, { text: 'a' }); k.tick(1000); } await agree(f, g, m); for (const [p, id] of [[f, ids[0]], [g, ids[1]]] as const) { await p.req(`/talk/${id}/end`, {}); k.tick(1000); }
-  k.e.db.prepare("UPDATE messages SET body_enc='こわれた' WHERE match_id=?").run(ids[0]!); k.tick(24 * k.DAY); await run(k); assert.equal(sums(k).talks, 1); assert.equal(k.q('SELECT counted FROM matches WHERE id=?', ids[0])[0].counted, 'skip'); assert.ok(k.mails.some((x) => x.to === m.email && /期限/.test(x.text)));
+  k.e.db.prepare("UPDATE messages SET body_enc='こわれた' WHERE match_id=?").run(ids[0]!); k.tick(24 * k.DAY); await run(k); assert.equal(sums(k).talks, 1); k.tick(3600000); await run(k); assert.deepEqual(k.q('SELECT id FROM matches').map((x) => x.id), [ids[1]], '壊れた会話は残さない'); assert.ok(k.mails.some((x) => x.to === m.email && /期限/.test(x.text)));
 });
 test('TC-242 順番待ちの人も同意を取り消せる。古い画面からの同意は受け取らない', async () => {
   const k = await kit(), m = await k.person('m', { upto: 'approved' }); k.e.db.prepare('UPDATE users SET talk_ok=? WHERE id=?').run(defaultConfig.talkUse, m.id); assert.match((await m.req('/start/status')).text, /href="\/me\/privacy"/); assert.equal((await m.req('/me/privacy')).status, 200); await m.req('/me/privacy', {}); assert.equal(m.row().talk_ok, null);
@@ -66,7 +66,7 @@ test('TC-242 順番待ちの人も同意を取り消せる。古い画面から�
 });
 test('TC-243 会話の数え方: 件数、日数、長さ、質問、時間の境目。同じ月の会話は足し合わせる', async () => {
   const k = await kit(), D = k.DAY, base = Date.parse('2027-01-31T15:00:00Z'); // 日本時間の2月1日0時
-  const put = async (id: string, rows: [who: string, at: number][], text = 'a') => { k.e.db.exec('PRAGMA foreign_keys=OFF'); for (const [w, at] of rows) k.e.db.prepare('INSERT INTO messages (match_id,sender_id,body_enc,created_at) VALUES (?,?,?,?)').run(id, w, await k.keys.seal('msg:' + id, text), at); return measure(k.deps(), id); };
+  const put = async (id: string, rows: [who: string, at: number][], text = 'a') => { k.e.db.exec('PRAGMA foreign_keys=OFF'); for (const [w, at] of rows) k.e.db.prepare('INSERT INTO messages (match_id,sender_id,body_enc,created_at) VALUES (?,?,?,?)').run(id, w, await k.keys.seal('msg:' + id, text), at); return (await measure(k.deps(), id))!; };
   let i = 0; const next = () => `t${++i}`, many = (n: number) => Array.from({ length: n }, (_, j) => ['x', base + j] as [string, number]);
   assert.deepEqual(await measure(k.deps(), 'none'), { talks: 1, empty: 1 });
   for (const [n, key] of [[9, 'n0'], [10, 'n1'], [49, 'n1'], [50, 'n2']] as const) assert.equal((await put(next(), many(n)))[key], 1, `${n}通`);
@@ -80,4 +80,25 @@ test('TC-243 会話の数え方: 件数、日数、長さ、質問、時間の�
 test('TC-244 同意は二人分そろったときだけ効く。どちらが外しても使わない。同意した人には、残る日数を画面で伝える', async () => {
   for (const off of [0, 1]) for (const swap of [false, true]) { const k = await kit(), f = await k.person('f'), m = await k.person('m'), id = await k.match(f, m); await f.req(`/talk/${id}`, { text: 'a' }); await agree(f, m); await f.req(`/talk/${id}/end`, {}); const row = k.q('SELECT a_id,b_id FROM matches')[0]; k.e.db.prepare('UPDATE users SET talk_ok=NULL WHERE id=?').run((off ? !swap : swap) ? row.a_id : row.b_id); k.tick(8 * k.DAY); await countTalks(k.deps()); assert.deepEqual(sums(k), {}); }
   const k = await kit(), f = await k.person('f'), m = await k.person('m'), id = await k.match(f, m), w = `${LIMITS.keptTalkDays}日まで残`; for (const p of [`/talk/${id}`, '/me/leave']) assert.ok(!(await f.req(p)).text.includes(w), p); await agree(f); for (const p of [`/talk/${id}`, '/me/leave']) assert.ok((await f.req(p)).text.includes(w), p);
+});
+test('TC-245 相手が登録し直していても、通報とブロックは、前の会話にも今の会話にも効く', async () => {
+  for (const [act, on] of [['block', '今'], ['report', '今'], ['report', '前']] as const) {
+    const k = await kit(), f = await k.person('f'), m = await k.person('m'), old = await k.match(f, m); await agree(f, m); await f.req(`/talk/${old}`, { text: 'a' }); await m.req('/me/leave', { sure: '1' });
+    const n = await k.login(m.email); await n.req('/start/basic', { gender: '男性', birth_year: '1988', adult: '1', married: '1', terms: '1', scan: '1' }); await n.req('/start/profile', { nickname: 'また', area: '23区 西部', style: 'まずはメッセージから', topics: ['雑談'] }); await n.req('/start/privacy', { talk_ok: defaultConfig.talkUse });
+    k.e.db.prepare("UPDATE users SET age_status='approved', admitted_at=?, queued_at=? WHERE id=?").run(k.clock.t, k.clock.t, n.id); const now = await k.match(f, n); await f.req(`/talk/${now}`, { text: 'b' }); assert.notEqual(old, now);
+    const r = await f.req(`/u/${on === '今' ? n.id : m.id}/${act}`, act === 'block' ? {} : { category: 'その他' }); assert.equal(r.status, 200); assert.deepEqual(k.q('SELECT no_use FROM matches').map((x) => x.no_use), [1, 1], act + on);
+  }
+});
+test('TC-246 書類の出し直しで18歳未満と分かった人と、強制退会になった人の会話は、ほかの相手との分も使わない', async () => {
+  for (const how of ['18歳未満', '強制退会']) {
+    const k = await kit(), f = await k.person('f'), m = await k.person('m'), g = await k.person('f'), h = await k.person('m'), ids = [await k.match(f, m), await k.match(g, m), await k.match(g, h)]; await agree(f, m, g, h); for (const [p, i] of [[f, 0], [g, 1], [g, 2]] as const) await p.req(`/talk/${ids[i]}`, { text: 'a' });
+    if (how === '18歳未満') { await k.adm(`/admin/member/${m.no}`, { do: 'recheck' }); await m.req('/start/age', { doc_type: '運転免許証', covered: '1', image: jpeg() }); await k.adm(`/admin/age/${k.checkId(m)}`, { do: 'minor' }); }
+    else { await f.req(`/u/${m.id}/report`, { category: 'その他' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'ban' }); }
+    assert.equal(m.row().status, 'left', how); await g.req(`/talk/${ids[2]}/end`, {}); k.tick(8 * k.DAY); await run(k); assert.deepEqual(k.q('SELECT id FROM matches').map((x) => x.id), [ids[2]], how); assert.equal(sums(k).talks, 1, how);
+  }
+});
+test('TC-247 データベースの不調で数えられなかった会話は、次の回に数える。前の目的への同意では数えない', async () => {
+  const k = await kit(), f = await k.person('f'), m = await k.person('m'), id = await k.match(f, m); await f.req(`/talk/${id}`, { text: 'a' }); await agree(f, m); await f.req(`/talk/${id}/end`, {}); k.tick(8 * k.DAY); const db = k.deps().db;
+  k.over.db = new Proxy(db, { get: (t, p) => (p === 'prepare' ? (s: string) => { if (s.includes('COUNT(DISTINCT sender_id)')) throw new Error('D1'); return t.prepare(s); } : (t as any)[p]?.bind?.(t) ?? (t as any)[p]) }); await housekeeping(k.deps()); assert.deepEqual(sums(k), {}); assert.equal(k.q('SELECT counted FROM matches')[0].counted, null); k.over.db = db;
+  const row = k.q('SELECT a_id,b_id FROM matches')[0]; for (const x of [row.a_id, row.b_id]) { k.e.db.prepare('UPDATE users SET talk_ok=? WHERE id=?').run('前の目的', x); await countTalks(k.deps()); assert.deepEqual(sums(k), {}); k.e.db.prepare('UPDATE users SET talk_ok=? WHERE id=?').run(defaultConfig.talkUse, x); } await housekeeping(k.deps()); assert.equal(sums(k).talks, 1);
 });

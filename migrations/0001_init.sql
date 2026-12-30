@@ -111,8 +111,8 @@ CREATE TABLE IF NOT EXISTS matches (
   created_at INTEGER NOT NULL,
   last_at INTEGER NOT NULL,
   last_sender TEXT,                    -- 未読の判定用。メッセージの表を読まずに済む
-  counted TEXT,                        -- 統計に数え終えた印。読めなかった会話には 'skip' を入れ、二度と開かない
-  no_use INTEGER NOT NULL DEFAULT 0,   -- 通報かブロックがあった会話。データとして使わず、7日で消す
+  counted TEXT,                        -- 統計に数え終えた印。本文が壊れた会話には 'skip' を入れる
+  no_use INTEGER NOT NULL DEFAULT 0,   -- データとして使わず、7日で消す会話。通報かブロックがあったとき、どちらかが18歳未満か強制退会だったとき、本文が壊れているとき
   CHECK (a_id < b_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS matches_pair ON matches (a_id, b_id) WHERE ended_at IS NULL;

@@ -102,7 +102,7 @@ export async function housekeeping(d: Deps): Promise<void> {
     budget--;
   }
 
-  await countTalks(d);
+  await countTalks(d).catch(() => console.error('talk count failed')); // 数えられなければ、次の回にやり直す
 
   // 新着のお知らせは1人1日1通まで。朝9時から夜9時の間だけ送る
   const hour = Number(new Date(now + 9 * 3600000).getUTCHours());

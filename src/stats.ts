@@ -13,13 +13,14 @@ export const consented = (use: string) => `(${use}<>'' AND no_use=0 AND (SELECT 
 const step = (n: number, edges: readonly number[]) => edges.filter((e) => n >= e).length;
 export const COUNT_EDGES = [10, 50] as const, DAY_EDGES = [1, 7, 30] as const, LENGTH_EDGES = [21, 101] as const;
 
-/** 1件の会話を、数字の一覧にする。返すのは「項目: 足す数」だけ */
-export async function measure(d: Deps, id: string): Promise<Record<string, number>> {
+/** 1件の会話を、数字の一覧にする。返すのは「項目: 足す数」だけ。本文を開けないときは null */
+export async function measure(d: Deps, id: string): Promise<Record<string, number> | null> {
   const m = (await one<{ n: number; people: number; first: number | null; last: number | null } & Record<'h0' | 'h1' | 'h2' | 'h3', number>>(d,
     `SELECT COUNT(*) AS n, COUNT(DISTINCT sender_id) AS people, MIN(created_at) AS first, MAX(created_at) AS last, ${[0, 1, 2, 3].map((i) => `COALESCE(SUM((created_at/3600000+9)%24/6=${i}),0) AS h${i}`).join(', ')} FROM messages WHERE match_id=?`, id))!;
   if (!m.n) return { talks: 1, empty: 1 };
-  const top = (await one<{ body_enc: string }>(d, 'SELECT body_enc FROM messages WHERE match_id=? ORDER BY seq LIMIT 1', id))!;
-  const text = await d.keys.open('msg:' + id, top.body_enc), len = `len${step([...text].length, LENGTH_EDGES)}`, ask = /[?？]/.test(text) ? 'ask1' : 'ask0', replied = m.people > 1;
+  const top = (await one<{ body_enc: string }>(d, 'SELECT body_enc FROM messages WHERE match_id=? ORDER BY seq LIMIT 1', id));
+  const text = top ? await d.keys.open('msg:' + id, top.body_enc).catch(() => null) : null; if (text === null) return null;
+  const len = `len${step([...text].length, LENGTH_EDGES)}`, ask = /[?？]/.test(text) ? 'ask1' : 'ask0', replied = m.people > 1;
   return { talks: 1, [`n${step(m.n, COUNT_EDGES)}`]: 1, [`d${step((m.last! - m.first!) / DAY, DAY_EDGES)}`]: 1, [len]: 1, [ask]: 1,
     ...(replied ? { replied: 1, [len + 'r']: 1, [ask + 'r']: 1 } : {}), messages: m.n, h0: m.h0, h1: m.h1, h2: m.h2, h3: m.h3 };
 }
@@ -27,10 +28,10 @@ export async function measure(d: Deps, id: string): Promise<Record<string, numbe
 /** 終わって7日を過ぎた会話を、少しずつ数える。1件は1回だけ数える。数えている間に同意が外れたら、足さない。 */
 export async function countTalks(d: Deps): Promise<void> {
   const use = d.config.talkUse, old = d.now() - LIMITS.endedTalkDays * DAY; if (!use) return;
-  for (const t of await all<{ id: string; ended_at: number }>(d, `SELECT id, ended_at FROM matches WHERE ended_at IS NOT NULL AND ended_at<?1 AND counted IS NULL AND ${consented('?2')} ORDER BY ended_at LIMIT ?3`, old, use, LIMITS.talksPerRun)) {
-    const mark = randomId(), v = await measure(d, t.id).catch(() => null);
-    // 読めない会話が1件あっても、ほかの会話を止めない
-    if (!v) { await run(d, "UPDATE matches SET counted='skip' WHERE id=? AND counted IS NULL", t.id); continue; }
+  for (const t of await all<{ id: string; ended_at: number }>(d, `SELECT id, ended_at FROM matches INDEXED BY matches_uncounted WHERE ended_at IS NOT NULL AND ended_at<?1 AND counted IS NULL AND ${consented('?2')} ORDER BY ended_at LIMIT ?3`, old, use, LIMITS.talksPerRun)) {
+    const mark = randomId(), v = await measure(d, t.id);
+    // 本文が壊れた会話は、使えないので数えずに消す。ほかの会話は続けて数える
+    if (!v) { await run(d, "UPDATE matches SET counted='skip', no_use=1 WHERE id=? AND counted IS NULL", t.id); continue; }
     await d.db.batch([
       d.db.prepare(`UPDATE matches SET counted=?3 WHERE id=?1 AND counted IS NULL AND ${consented('?2')}`).bind(t.id, use, mark),
       d.db.prepare(`INSERT INTO talk_stats (month,k,n) SELECT ?1, key, value FROM json_each(?2) WHERE value>0 AND EXISTS (SELECT 1 FROM matches WHERE id=?3 AND counted=?4) ON CONFLICT (month,k) DO UPDATE SET n=n+excluded.n`).bind(jstDay(t.ended_at).slice(0, 7), JSON.stringify(v), t.id, mark),

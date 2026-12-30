@@ -124,7 +124,7 @@ const StartPrivacy = (c: C, f: { hidden?: boolean; emails?: string[]; talk?: boo
 member.get('/start/privacy', (c) => StartPrivacy(c));
 member.post('/start/privacy', async (c) => {
   const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody({ all: true }), raw = [f.emails ?? []].flat().map(String).filter((x) => x.trim()).slice(0, 3), list = raw.map((x) => normalizeEmail(x));
-  if (list.some((x) => !x)) return StartPrivacy(c, { hidden: !!f.hidden, emails: raw, talk: !!f.talk_ok }, 'メールアドレスの形が正しくないものがあります。');
+  if (list.some((x) => !x)) return StartPrivacy(c, { hidden: !!f.hidden, emails: raw, talk: !!talkOk(d, f.talk_ok) }, 'メールアドレスの形が正しくないものがあります。');
   for (const e of list) await addContact(d, u.id, e!);
   await S.run(d, 'UPDATE users SET hidden=?, talk_ok=?, privacy_at=? WHERE id=?', f.hidden ? 1 : 0, talkOk(d, f.talk_ok), d.now(), u.id);
   return back(c, '/start/age');
@@ -279,7 +279,7 @@ member.post('/u/:id/report', async (c) => {
   if (!(await S.rateLimit(d, 'report:' + u.id, 10, 86400000))) return ReportForm(c, r, '今日の通報の上限に達しました。急ぐときは警察相談専用電話 #9110 へご相談ください。');
   const id = randomId(), detail = String(f.detail ?? '').trim().slice(0, 500);
   const last = LIMITS.reportEvidence.find((n) => String(n) === f.attach), talk = last && r.match_id ? await S.evidence(d, u.id, r.match_id, last, Number(f.near) || 0) : null;
-  await d.db.batch([S.noUse(d, u.id, r.id), d.db.prepare('INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,match_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(
+  await d.db.batch([S.noUse(d, u.id, r.email_hash), d.db.prepare('INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,match_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(
     id, u.id, r.id, r.member_no, r.email_hash, cat, detail ? await d.keys.seal('report:' + id, detail) : null, talk ? JSON.stringify(talk) : null, talk ? r.match_id : null, d.now())]);
   if (f.block) await S.block(d, u.id, r);
   const tell = S.tellReports(d).catch(() => console.error('report notice failed')); // 送れなければ、定期処理がもう一度送る
@@ -335,7 +335,7 @@ async function Room(c: C, mid: string, bad?: string, draft?: string) {
     <main>
       <details class="roomtools"><summary><span class="ava"><Face c={r} clear={!!r.clear_ok} /></span><span>{ageBand(r.birth_year, d.now())}・{r.area.replace(/\(.*/, '')}</span><small>写真の許可・会話を終える</small></summary>
         <form method="post" action={`/talk/${mid}/photo`}><p>{mine ? (grant ? '相手に、はっきりした写真を見せています。' : '相手には、ぼかした写真だけが見えています。') : '写真はまだ登録していません。'}</p>{mine ? <button class="btn line small" name="show" value={grant ? 'off' : 'on'}>{grant ? 'ぼかしに戻す' : 'はっきりした写真を見せる'}</button> : <a class="btn line small" href="/me/photo">写真を登録する</a>}</form>
-        <form method="post" action={`/talk/${mid}/end`} data-confirm="会話を終えます。お互いの画面からメッセージが消え、元に戻せません。"><p>会話を終えると、お互いの画面からメッセージが消えます。通報に備えて{LIMITS.endedTalkDays}日だけ保管し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話のデータを使うことに同意しているため、相手も同意しているときは、画面に出さずに${LIMITS.keptTalkDays}日まで残します。` : null}</p><button class="btn line small">会話を終える</button></form></details>
+        <form method="post" action={`/talk/${mid}/end`} data-confirm="会話を終えます。お互いの画面からメッセージが消え、元に戻せません。"><p>会話を終えると、お互いの画面からメッセージが消えます。通報に備えて{LIMITS.endedTalkDays}日だけ保管し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話のデータを使うことに同意しているため、相手も同意しているときは、画面に出さずに${LIMITS.keptTalkDays}日まで残します。通報やブロックがあった会話は、${LIMITS.endedTalkDays}日で消します。` : null}</p><button class="btn line small">会話を終える</button></form></details>
       {paid && (before || list.length === LIMITS.messagesPerPage) ? <p class="older">{list.length === LIMITS.messagesPerPage ? <a href={`/talk/${mid}?before=${list[0]!.seq}`}>前のメッセージ</a> : <span />}{before ? <a href={`/talk/${mid}`}>最新に戻る</a> : null}</p> : null}
       {before && list.length ? <p class="older"><a href={`/u/${r.id}/report?m=${list[Math.floor(list.length / 2)]!.seq}`}>このあたりの会話を通報する</a></p> : null}
       {paid ? <ol class="msgs" data-chat={before ? undefined : `/talk/${mid}/new`}>{list.length ? <Bubbles list={list} /> : <li class="day">マッチしました。最初のメッセージを送りましょう</li>}</ol>

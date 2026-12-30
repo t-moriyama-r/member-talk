@@ -88,6 +88,6 @@ export const LinkRow = ({ href, label, note }: { href: string; label: string; no
 /** 会話のデータを使うことへの同意。規約とは別にもらう。最初は外しておき、同意しなくても同じように使える */
 export const TalkUse = ({ use, on }: { use: string; on?: boolean }) => (use ? <div class="talkuse">
   <label class="switch"><span><b>終わった会話のデータを使うことに同意する(任意)</b><small>同意しなくても、サービスは同じように使えます</small></span><input type="checkbox" name="talk_ok" value={use} checked={on} /></label>
-  <Rows rows={[['使う目的', use], ['使う会話', `二人とも同意した会話だけです。終わってから${LIMITS.keptTalkDays}日まで残します。通報やブロックのあった会話は使いません`],
+  <Rows rows={[['使う目的', use], ['使う会話', `二人とも同意した会話だけです。終わってから${LIMITS.keptTalkDays}日まで残します。通報やブロックのあった会話と、強制退会になった人の会話は使いません`],
     ['使うもの', 'メッセージの本文、送った時刻、件数。同意する前に送った分も含みます'], ['使い方', '機械で数えます。運営が見るのは、多くの会話をまとめた数字だけです。このために本文を読むことはありません'],
     ['しないこと', 'AIの学習、広告、ほかの会社への提供'], ['やめるとき', `いつでも外せます。残していた会話はすぐに消え、障害に備えた控えからも最長30日でなくなります。終わって${LIMITS.endedTalkDays}日以内の会話は、通報に備えて${LIMITS.endedTalkDays}日目まで残ります。数え終わった合計の数字は、だれの会話か分からない形で残ります`]]} /></div> : null);
