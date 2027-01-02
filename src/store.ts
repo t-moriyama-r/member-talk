@@ -149,11 +149,12 @@ export interface Card {
   blur: string | null; clear_ok: number; liked: number; likes_me: number; match_id: string | null;
 }
 /**
- * SQL: 見る人 ?1 に出してよい、u の連絡のペースの目安。二人とも、いまの文で同意しているときだけ出す。会話が始まった相手には出さない(終わったあとも、行が残る間は出さない)。
+ * SQL: 見る人 ?1 に出してよい、u の連絡のペースの目安。二人とも、いまの文で同意しているときだけ出す。会話が始まった相手には出さない。
+ * 会話を終えた相手にも出さない。会話の行が残っているかどうかで決めると、相手が会話のデータを使うことに同意したかが分かるので、終えたときに付く「見送り」で決める。
  * 会員どうしの画面に目安を出す場所は、ここを通る CARD だけにする。
  */
 const PACE = `(SELECT e.talk||'-'||e.reply FROM paces e JOIN users v ON v.id=?1 WHERE e.user_id=u.id AND u.pace_ok=${PACE_TERMS} AND v.pace_ok=${PACE_TERMS}
-    AND NOT EXISTS (SELECT 1 FROM matches m WHERE m.a_id=MIN(?1,u.id) AND m.b_id=MAX(?1,u.id)))`;
+    AND NOT ${TALKING} AND NOT EXISTS (SELECT 1 FROM passes z WHERE z.from_id=?1 AND z.to_id=u.id))`;
 export const CARD = `u.id, u.gender, u.birth_year, u.seen_day, u.created_at, p.nickname, p.area, p.topics, p.style, p.times, p.about, p.wish, ${PACE} AS pace,
   (SELECT f.blur FROM photos f WHERE f.user_id=u.id AND f.status='approved') AS blur,
   EXISTS (SELECT 1 FROM photo_grants g WHERE g.owner_id=u.id AND g.viewer_id=?1) AS clear_ok,
@@ -186,11 +187,11 @@ export async function like(d: Deps, me: User, other: Card): Promise<LikeResult> 
   return { ok: true, matchId: m!.id };
 }
 
-export interface MatchRow { id: string; other: string; read_at: number; created_at: number; last_at: number; last_sender: string | null; /** 1: 二人とも、連絡のペースを見せることに同意している */ pace: number }
+export interface MatchRow { id: string; other: string; read_at: number; created_at: number; last_at: number; last_sender: string | null; /** 1: ふたりのペースを出してよい。二人とも同意していて、通報がない */ pace: number }
 /** 自分が入っていて、相手がまだ見える会話だけを返す。 */
 export const matchFor = (d: Deps, me: string, id: string) => one<MatchRow>(d,
   `SELECT m.id, u.id AS other, CASE WHEN m.a_id=?1 THEN m.a_read_at ELSE m.b_read_at END AS read_at, m.created_at, m.last_at, m.last_sender,
-     (u.pace_ok IS ${PACE_TERMS} AND (SELECT pace_ok FROM users WHERE id=?1) IS ${PACE_TERMS}) AS pace
+     (u.pace_ok IS ${PACE_TERMS} AND (SELECT pace_ok FROM users WHERE id=?1) IS ${PACE_TERMS} AND m.no_use=0) AS pace
    FROM matches m JOIN users u ON u.id=CASE WHEN m.a_id=?1 THEN m.b_id ELSE m.a_id END LEFT JOIN profiles p ON p.user_id=u.id
    WHERE m.id=?2 AND m.ended_at IS NULL AND (m.a_id=?1 OR m.b_id=?1) AND ${VISIBLE}`, me, id);
 /** 既読は「読み込んだ時点の最後のメッセージ」まで。読む間に届いた分は未読のまま残る。 */

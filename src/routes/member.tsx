@@ -194,21 +194,21 @@ const AGE_FILTER = ['20代', '30代', '40代', '50代', '60代以上'] as const;
 member.get('/search', async (c) => {
   const d = c.get('deps'), u = c.get('user'), q = c.req.query(), y = jstYear(d.now());
   const area = pick(AREAS, q.area), age = pick(AGE_FILTER, q.age), topic = pick(TOPICS, q.topic), page = Math.min(50, Math.max(0, Number(q.p) || 0)) | 0;
-  // 希望が近い人: 自分と同じ希望を選んだ人。使うのは本人が選んだ希望だけで、数えた目安では絞らない
-  const wish = u.wish && u.wish !== NO_WISH ? u.wish : '', near = !!wish && q.near === '1';
+  // 希望が近い人: 自分と同じか、1つ隣の希望を選んだ人。使うのは本人が選んだ希望だけで、数えた目安では絞らない
+  const at = WISHES.indexOf((u.wish ?? NO_WISH) as (typeof WISHES)[number]), wish = at >= 0 && at < 3, near = wish && q.near === '1';
   const from = age ? Number(age.slice(0, 2)) : 0, to = age ? (from === 60 ? 199 : from + 9) : 199;
   const rows = await S.all<S.Card>(d, `SELECT ${S.CARD} ${S.FROM} WHERE u.gender=?2 AND ${S.VISIBLE}
       AND NOT EXISTS (SELECT 1 FROM passes x WHERE x.from_id=?1 AND x.to_id=u.id)
       AND NOT EXISTS (SELECT 1 FROM matches m WHERE m.ended_at IS NULL AND m.a_id=MIN(?1,u.id) AND m.b_id=MAX(?1,u.id))
-      AND (?3='' OR p.area=?3) AND (?4='' OR instr(p.topics, ?4)>0) AND u.birth_year BETWEEN ?5 AND ?6 AND (?9='' OR p.wish=?9)
+      AND (?3='' OR p.area=?3) AND (?4='' OR instr(p.topics, ?4)>0) AND u.birth_year BETWEEN ?5 AND ?6 AND (?9='' OR instr(?9, p.wish)>0)
     ORDER BY u.seen_day DESC, u.id LIMIT ?7 OFFSET ?8`,
-    u.id, u.gender === 'f' ? 'm' : 'f', area ?? '', topic ? JSON.stringify(topic) : '', y - to, y - from, LIMITS.pageSize + 1, page * LIMITS.pageSize, near ? wish : '');
+    u.id, u.gender === 'f' ? 'm' : 'f', area ?? '', topic ? JSON.stringify(topic) : '', y - to, y - from, LIMITS.pageSize + 1, page * LIMITS.pageSize, near ? WISHES.slice(Math.max(0, at - 1), Math.min(3, at + 2)).join('/') : '');
   const qs = (p: number, n = near) => '/search?' + new URLSearchParams({ ...(age && { age }), ...(area && { area }), ...(topic && { topic }), ...(n && { near: '1' }), p: String(p) });
   const on = [age, area?.replace(/\(.*/, ''), topic].filter(Boolean).join('・');
   return Main(c, '/search', 'さがす', <>
     <div class="filters"><details class="filter"><summary><Icon n="filter" />{on || '条件をえらぶ'}</summary>
       <form method="get" action="/search" class="form"><label for="age">年代</label><Options name="age" all={AGE_FILTER} value={age} empty="指定しない" /><label for="area">地域</label><Options name="area" all={AREAS} value={area} empty="指定しない" /><label for="topic">話したいこと</label><Options name="topic" all={TOPICS} value={topic} empty="指定しない" />{near ? <input type="hidden" name="near" value="1" /> : null}<button class="btn wide">この条件でさがす</button></form>
-    </details>{wish ? <a class={near ? 'near on' : 'near'} href={qs(0, !near)} aria-pressed={near ? 'true' : 'false'} role="button">希望のペースが近い人</a> : null}</div>
+    </details>{wish ? <a class={near ? 'near on' : 'near'} href={qs(0, !near)}>希望のペースが近い人{near ? <i class="vh">だけを表示中。押すと外します</i> : null}</a> : null}</div>
     {rows.length ? <div class="grid">{rows.slice(0, LIMITS.pageSize).map((r) => <PersonCard c={r} now={d.now()} />)}</div>
       : <Empty title="条件に合う方が見つかりませんでした"><p>{on || near ? '条件を減らすと見つかりやすくなります。' : '新しい会員が増えると、ここに表示されます。'}</p>{on || near ? <a class="btn line" href="/search">条件をはずす</a> : null}</Empty>}
     <div class="pager">{page ? <a href={qs(page - 1)}>前へ</a> : <span />}{rows.length > LIMITS.pageSize ? <a href={qs(page + 1)}>次へ</a> : null}</div>
@@ -269,7 +269,7 @@ member.get('/photo/:id', async (c) => {
 // ---- 通報とブロック ----
 const ReportForm = (c: C, r: S.Reportable, bad?: string, near = Number(c.req.query('m')) || 0) => Bare(c, '通報・ブロック', <><Flash text={bad} bad />
   <form method="post" action={`/u/${r.id}/block`} class="form box" data-confirm={`${r.nickname}さんをブロックします。お互いに見えなくなり、メッセージも送れなくなります。`}><h2>ブロックする</h2><p>お互いのプロフィールとメッセージが見えなくなります。相手には知らせません。マイページから取り消せますが、これまでの会話は戻りません。</p><button class="btn line wide">ブロックする</button></form>
-  <form method="post" action={`/u/${r.id}/report`} class="form box"><h2>通報する</h2><p>運営が24時間以内に確認します。通報したことは相手に伝わりません。</p>
+  <form method="post" action={`/u/${r.id}/report`} class="form box"><h2>通報する</h2><p>運営が24時間以内に確認します。通報したことは相手に伝わりません。「ふたりのペース」を見ていた相手とは、お互いの画面からその表示が消えます。相手には、あなたが見せるのをやめたときと同じように見えます。</p>
     <label for="category">理由</label><Options name="category" all={REPORT_CATEGORIES} />
     <label for="detail">くわしい内容(任意)</label><textarea id="detail" name="detail" rows={4} maxlength={500}></textarea>
     {r.match_id ? <fieldset><legend>運営に見せる会話</legend>
@@ -339,7 +339,7 @@ async function Room(c: C, mid: string, bad?: string, draft?: string) {
   const before = Number(c.req.query('before')) || undefined, list = paid ? await S.messages(d, u.id, mid, -1, LIMITS.messagesPerPage, before) : [];
   if (paid && !before && m.last_at > m.read_at) await S.markRead(d, u.id, mid, m.last_at);
   // 二人の記録は、開いたときだけ数える(会話を開くたびに数えると、データベースの1日の枠を多く使う)
-  const pair = !!m.pace && paid, weeks = pair && c.req.query('pace') === '1' ? await pairRecord(d, u.id, r.id, mid) : undefined;
+  const pair = !!m.pace && paid, weeks = pair && c.req.query('pace') === '1' ? await pairRecord(d, u.id, mid) : null;
   const grant = !!(await S.one(d, 'SELECT 1 FROM photo_grants WHERE owner_id=? AND viewer_id=?', u.id, r.id)), mine = !!(await S.one(d, 'SELECT 1 FROM photos WHERE user_id=?', u.id));
   return c.html(<Page config={cfg(c)} cls="room">
     <Head title={<a href={`/u/${r.id}`}>{r.nickname}</a>} back="/talk" right={<a class="iconbtn" href={`/u/${r.id}/report`} aria-label="通報・ブロック"><Icon n="dots" /></a>} />
@@ -347,7 +347,7 @@ async function Room(c: C, mid: string, bad?: string, draft?: string) {
       <details class="roomtools"><summary><span class="ava"><Face c={r} clear={!!r.clear_ok} /></span><span>{ageBand(r.birth_year, d.now())}・{r.area.replace(/\(.*/, '')}</span><small>写真の許可・会話を終える</small></summary>
         <form method="post" action={`/talk/${mid}/photo`}><p>{mine ? (grant ? '相手に、はっきりした写真を見せています。' : '相手には、ぼかした写真だけが見えています。') : '写真はまだ登録していません。'}</p>{mine ? <button class="btn line small" name="show" value={grant ? 'off' : 'on'}>{grant ? 'ぼかしに戻す' : 'はっきりした写真を見せる'}</button> : <a class="btn line small" href="/me/photo">写真を登録する</a>}</form>
         <form method="post" action={`/talk/${mid}/end`} data-confirm="会話を終えます。お互いの画面からメッセージが消え、元に戻せません。"><p>会話を終えると、お互いの画面からメッセージが消えます。通報に備えて{LIMITS.endedTalkDays}日だけ保管し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話のデータを使うことに同意しているため、相手も同意しているときは、画面に出さずに${LIMITS.keptTalkDays}日まで残します。通報やブロックがあった会話は、${LIMITS.endedTalkDays}日で消します。` : null}</p><button class="btn line small">会話を終える</button></form></details>
-      {weeks !== undefined ? <section class="pair" id="pace"><h3>ふたりのペース<a href={`/talk/${mid}`}>閉じる</a></h3>{weeks ? <><p class="note">1週間のやり取り(往復)</p><PaceBars weeks={weeks} /><p class="note">この画面は、ふたりにだけ見えます。どちらの返事が遅いかは出しません。</p></> : <p class="note">通報した相手との記録は出しません。</p>}</section>
+      {weeks ? <section class="pair" data-stay><h3>ふたりのペース<a href={`/talk/${mid}`}>閉じる</a></h3><p class="note">1週間のやり取り(往復)</p><PaceBars weeks={weeks} /><p class="note">この画面は、ふたりにだけ見えます。どちらの返事が遅いかは出しません。</p></section>
         : pair ? <a class="pair" href={`/talk/${mid}?pace=1`}>ふたりのペース<small>1週間ごとのやり取りを見る</small></a> : null}
       {paid && (before || list.length === LIMITS.messagesPerPage) ? <p class="older">{list.length === LIMITS.messagesPerPage ? <a href={`/talk/${mid}?before=${list[0]!.seq}`}>前のメッセージ</a> : <span />}{before ? <a href={`/talk/${mid}`}>最新に戻る</a> : null}</p> : null}
       {before && list.length ? <p class="older"><a href={`/u/${r.id}/report?m=${list[Math.floor(list.length / 2)]!.seq}`}>このあたりの会話を通報する</a></p> : null}
@@ -490,12 +490,12 @@ member.get('/me/pace', async (c) => {
   const mine = e && e.talk !== null && e.reply !== null ? paceOf(`${e.talk}-${e.reply}`) : null;
   return Bare(c, '連絡のペース', <>
     <form method="post" action="/me/pace" class="box form"><label class="switch"><span><b>ほかの会員に見せる</b><small>外すと、表示はすぐに消えます。もう一度入れると、そこから数え直します</small></span><input type="checkbox" name="pace_ok" value={String(PACE_TERMS)} checked /></label><button class="btn line wide">保存する</button></form>
-    <PaceBox title="相手からの見え方" wish={u.wish} pace={mine} note={<>次に新しくなる日 {dayLabel(done ? monday + 7 * 86400000 : now)}{done ? '(月)' : null}{mine ? null : <><br />目安は、見せ始めてから{LIMITS.paceWaitDays / 7}週間がたち、{LIMITS.paceMinTrips}往復以上の会話が{LIMITS.paceMinTalks}件以上あると出ます。</>}</>} />
+    <PaceBox title="相手からの見え方" wish={u.wish} pace={mine} note={<>次に新しくなる日 {dayLabel(done ? monday + 7 * 86400000 : now)}{done ? '(月)' : null}{mine ? null : <><br />目安は、見せ始めてから{LIMITS.paceWaitDays / 7}週間がたち、{LIMITS.paceMinTrips}往復以上の会話が{LIMITS.paceMinTalks}件以上あると出ます。相手が見せるのをやめたときなど、会話があっても数えられないことがあります。</>}</>} />
     <section class="pace"><h3>自分だけに見える記録</h3><p class="note">1週間のやり取り(往復、続いている会話の合計)</p><PaceBars weeks={rec.weeks} /><Rows rows={[['返事までの時間', rec.wait === null ? 'まだありません' : `真ん中の値で${waitLabel(rec.wait)}`]]} /></section>
-    <p class="note">数えるのは、相手も同意している会話だけです。ブロックした相手と、あなたが通報した相手の会話は数えません。</p>
+    <p class="note">数えるのは、相手も同意している会話だけです。ブロックした相手や、通報のあった会話は数えません。</p>
     <details class="more"><summary>同意した内容を見る</summary><PaceTerms contact={contact} /></details></>, { back: '/home' });
 });
-member.post('/me/pace', async (c) => { const on = paceAgreed((await c.req.parseBody()).pace_ok); await setPace(c.get('deps'), c.get('user').id, on); return back(c, on ? '/me/pace' : '/me/pace?off=1'); });
+member.post('/me/pace', async (c) => { const on = paceAgreed((await c.req.parseBody()).pace_ok); await setPace(c.get('deps'), c.get('user').id, on); return back(c, on || !c.get('user').pace_ok ? '/me/pace' : '/me/pace?off=1'); });
 member.post('/me/contacts', async (c) => {
   const d = c.get('deps'), u = c.get('user'), e = normalizeEmail((await c.req.parseBody()).email);
   if (!e) return PrivacyPage(c, 'メールアドレスの形が正しくありません。');

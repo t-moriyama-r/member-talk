@@ -102,12 +102,14 @@ export const PaceBox = ({ title = '連絡のペース', wish, pace, times, note 
 );
 /** 1週間ごとの往復の数。style属性は使えないので、棒はSVGで描く */
 export const PaceBars = ({ weeks }: { weeks: number[] }) => { const top = Math.max(1, ...weeks); return (
-  <ol class="bars">{weeks.map((n, i) => <li><b>{n}</b><svg viewBox="0 0 10 50" preserveAspectRatio="none" aria-hidden="true"><rect y={50 - (n / top) * 50} width="10" height={(n / top) * 50} /></svg><span>{['今週', '先週', '2週前', '3週前'][weeks.length - 1 - i]}</span></li>)}</ol>
+  <ol class="bars">{weeks.map((n, i) => { const name = ['今週', '先週', '2週前', '3週前'][weeks.length - 1 - i]; return <li><b><i class="vh">{name} </i>{n}<i class="vh">往復</i></b><svg viewBox="0 0 10 50" preserveAspectRatio="none" aria-hidden="true"><rect y={50 - (n / top) * 50} width="10" height={(n / top) * 50} /></svg><span aria-hidden="true">{name}</span></li>; })}</ol>
 ); };
 /** 連絡のペースを数えて、ほかの会員に見せることへの同意。文の中身を変えたら、config.ts の PACE_TERMS を上げる */
 export const PaceUse = ({ on, contact }: { on?: boolean; contact: string }) => <div class="talkuse">
   <label class="switch"><span><b>ふだんのペースを数えて、ほかの会員に見せることに同意する(任意)</b><small>同意しなくても、さがす、いいね、メッセージは同じように使えます</small></span><input type="checkbox" name="pace_ok" value={String(PACE_TERMS)} checked={on} /></label>
   <PaceTerms contact={contact} /></div>;
-export const PaceTerms = ({ contact }: { contact: string }) => <Rows rows={[['数えるもの', '同意したあとに、あなたと相手が送ったメッセージの日時と件数。本文は開きません'], ['使う会話', '相手も同意している会話だけ。通報やブロックのあった会話は、ほかの会員に見せる目安に使いません'],
-    ['見せるもの', 'ほかの会員には、やり取りの回数と返事までの目安(4段階)。会話の相手には、ふたりの1週間ごとの往復の数'], ['見せる相手', '年齢確認を終え、自分のペースも見せている異性の会員。会話が始まった相手には、目安を出しません'],
-    ['見せないもの', '送った時刻、件数、話している人数、返信率'], ['期間', `直近${LIMITS.paceWeeks}週間の分。週に1回、計算し直します`], ['やめるとき', 'いつでも外せます。表示はすぐに消えます。もう一度入れると、そこから数え直します'], ['問い合わせ', contact]]} />;
+export const PaceTerms = ({ contact }: { contact: string }) => <Rows rows={[['目的', '連絡のペースが合う相手をさがすためと、ふたりの会話を振り返るため'], ['数えるもの', '二人とも同意したあとに送った、メッセージの日時と件数、どちらが送ったか。本文は開きません'], ['使う会話', '相手も同意している、続いている会話だけ。通報やブロックのあった会話は使いません'],
+  ['見せるもの', 'ほかの会員には、やり取りの回数と返事までの目安(4段階)。会話の相手には、ふたりの1週間ごとの往復の数'], ['見せる相手', '年齢確認を終え、自分のペースも見せている異性の会員。会話が始まった相手には、目安を出しません'],
+  ['見せないもの', 'ほかの人との会話の、送った時刻、件数、話している人数、返信率'], ['期間', `直近${LIMITS.paceWeeks}週間の分。ほかの会員に見せる目安は、週に1回、計算し直します。ふたりの記録と自分の記録は、開いたときに数えます`],
+  ['同意しないとき', 'ほかの会員の目安と、ふたりの記録は見られません。本人の希望は見られます'],
+  ['やめるとき', 'いつでも外せます。表示と計算した値はすぐに消え、障害に備えた控えからも最長30日でなくなります。あなたとの会話も数えて出した相手の目安は、次の月曜に計算し直します。もう一度入れると、そこから数え直します'], ['問い合わせ', contact]]} />;

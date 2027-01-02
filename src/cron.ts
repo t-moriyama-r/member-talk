@@ -105,8 +105,12 @@ export async function housekeeping(d: Deps): Promise<void> {
 
   await countTalks(d).catch(() => console.error('talk count failed')); // 数えられなければ、次の回にやり直す
 
-  await countPaces(d).catch(() => console.error('pace count failed'));
+  await tellNews(d, hourly, budget);
+  await countPaces(d).catch(() => console.error('pace count failed')); // 計算が重くなっても、お知らせを止めないように、最後に行う
+}
 
+async function tellNews(d: Deps, hourly: boolean, budget: number): Promise<void> {
+  const now = d.now(), today = jstDay(now);
   // 新着のお知らせは1人1日1通まで。朝9時から夜9時の間だけ送る
   const hour = Number(new Date(now + 9 * 3600000).getUTCHours());
   if (!hourly || hour < 9 || hour >= 21 || budget <= 0) return;
