@@ -139,6 +139,7 @@ CREATE INDEX IF NOT EXISTS messages_time ON messages (match_id, created_at, send
 CREATE TABLE IF NOT EXISTS parted (
   a_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   b_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  no_use INTEGER NOT NULL DEFAULT 0,   -- 1: 通報かブロックがあった。同じ二人がまたマッチしたときの会話にも引き継ぐ
   PRIMARY KEY (a_id, b_id)
 );
 CREATE INDEX IF NOT EXISTS parted_b ON parted (b_id);

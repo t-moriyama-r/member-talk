@@ -57,9 +57,11 @@ export function levelsOf(talks: Talk[], from: number, to: number): Levels | null
 /** 毎週月曜に、少しずつ計算し直す。使うのは月曜0時より前の4週間なので、いつ動いても結果は同じ。 */
 export async function countPaces(d: Deps): Promise<void> {
   const to = weekStart(d.now()), from = to - LIMITS.paceWeeks * WEEK, day = jstDay(to);
-  if ((await setting(d, 'pace')) === day) return;
+  const hour = `あとで:${Math.floor(d.now() / 3600000)}`, last = await setting(d, 'pace');
+  if (last === day || last === hour) return;
   const people = await all<{ id: string; pace_at: number }>(d, `SELECT u.id, u.pace_at FROM users u LEFT JOIN paces e ON e.user_id=u.id
     WHERE u.pace_ok=${PACE_TERMS} AND u.pace_at<?1 AND (e.day IS NULL OR e.day<?2) ORDER BY e.day, random() LIMIT ?3`, to, day, LIMITS.pacesPerRun);
+  let failed = false;
   for (const u of people) {
     // 先に、目安のない行としてその週の印を付ける。計算が重くて処理ごと落ちても、次の回はほかの人へ進む
     await run(d, `INSERT INTO paces (user_id,day) SELECT id,?2 FROM users WHERE id=?1 AND pace_ok=${PACE_TERMS} AND pace_at=?3
@@ -70,11 +72,13 @@ export async function countPaces(d: Deps): Promise<void> {
       // 数えている間に同意が外れたか、入れ直されたら、書かない
       if (v) await run(d, `UPDATE paces SET talk=?2, reply=?3 WHERE user_id=?1 AND day=?4 AND EXISTS (SELECT 1 FROM users WHERE id=?1 AND pace_ok=${PACE_TERMS} AND pace_at=?5)`, u.id, v.talk, v.reply, day, u.pace_at);
     } catch {
+      failed = true;
       console.error('pace not counted'); // 読めなかっただけのときに1週間出なくならないよう、前の週の印に戻して、あとの回でやり直す。並びは日の古い順で、同じ日は順不同なので、ほかの人を止めない
       await run(d, 'UPDATE paces SET day=?2 WHERE user_id=?1 AND day=?3', u.id, jstDay(to - WEEK), day);
     }
   }
   if (people.length === LIMITS.pacesPerRun) return; // 残りは次の回
+  if (failed) return void (await setSetting(d, 'pace', hour)); // 残りは、失敗した人だけ。同じ人を10分ごとに読み続けないよう、次の時間にやり直す
   await run(d, `DELETE FROM paces WHERE user_id NOT IN (SELECT id FROM users WHERE pace_ok=${PACE_TERMS})`); // 同意の文を変えたとき、前の同意の分を消す
   await setSetting(d, 'pace', day);
 }

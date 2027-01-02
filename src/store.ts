@@ -182,7 +182,7 @@ export async function like(d: Deps, me: User, other: Card): Promise<LikeResult> 
   }
   if (!(await one(d, 'SELECT 1 FROM likes WHERE from_id=? AND to_id=?', other.id, me.id))) return { ok: true, matchId: null };
   const [a, b] = me.id < other.id ? [me.id, other.id] : [other.id, me.id];
-  await run(d, 'INSERT OR IGNORE INTO matches (id,a_id,b_id,created_at,last_at) VALUES (?,?,?,?,?)', randomId(), a, b, now, now);
+  await run(d, 'INSERT OR IGNORE INTO matches (id,a_id,b_id,created_at,last_at,no_use) VALUES (?1,?2,?3,?4,?4,COALESCE((SELECT no_use FROM parted WHERE a_id=?2 AND b_id=?3),0))', randomId(), a, b, now);
   const m = await one<{ id: string }>(d, 'SELECT id FROM matches WHERE a_id=? AND b_id=? AND ended_at IS NULL', a, b);
   return { ok: true, matchId: m!.id };
 }
@@ -307,17 +307,18 @@ export async function tellDigest(d: Deps): Promise<void> {
 // ---- 会話の終わりと、通報できる相手 ----
 /** 会話を終える。終わった印を付けて画面から消し、行は残す(論理削除)。いつまで残すかは housekeeping が決める。 */
 export const endStatements = (d: Deps, me: string, other: string) => [
-  d.db.prepare('INSERT OR IGNORE INTO parted (a_id,b_id) SELECT a_id,b_id FROM matches WHERE a_id=MIN(?1,?2) AND b_id=MAX(?1,?2)').bind(me, other),
+  d.db.prepare(`INSERT INTO parted (a_id,b_id,no_use) SELECT a_id,b_id,MAX(no_use) FROM matches WHERE a_id=MIN(?1,?2) AND b_id=MAX(?1,?2) AND NOT EXISTS (SELECT 1 FROM users WHERE id IN (?1,?2) AND status='left') GROUP BY a_id,b_id
+    ON CONFLICT(a_id,b_id) DO UPDATE SET no_use=MAX(no_use,excluded.no_use)`).bind(me, other),
   d.db.prepare('UPDATE matches SET ended_at=?3 WHERE ended_at IS NULL AND a_id=MIN(?1,?2) AND b_id=MAX(?1,?2)').bind(me, other, d.now()),
   d.db.prepare('DELETE FROM likes WHERE (from_id=?1 AND to_id=?2) OR (from_id=?2 AND to_id=?1)').bind(me, other),
   d.db.prepare('DELETE FROM photo_grants WHERE (owner_id=?1 AND viewer_id=?2) OR (owner_id=?2 AND viewer_id=?1)').bind(me, other),
 ];
 /** 相手が登録し直していて、いまの登録と会話が続いているときは、それも終える。 */
 /** 通報やブロックがあった二人の会話に、「データとして使わない」印を付ける。あとでブロックを外しても、通報の記録が消えても、印は残る。どちらかが登録し直していても、同じアドレスなら両方の会話に付ける。 */
-export const noUse = (d: Deps, me: string, hash: string) => d.db.prepare(`WITH me AS (SELECT id FROM users WHERE id=?1 OR left_hash=(SELECT email_hash FROM users WHERE id=?1)),
+export const noUse = (d: Deps, me: string, hash: string) => ['matches', 'parted'].map((t) => d.db.prepare(`WITH me AS (SELECT id FROM users WHERE id=?1 OR left_hash=(SELECT email_hash FROM users WHERE id=?1)),
   you AS (SELECT id FROM users WHERE email_hash=?2 OR left_hash=?2)
-  UPDATE matches SET no_use=1 WHERE (a_id IN (SELECT id FROM me) AND b_id IN (SELECT id FROM you)) OR (a_id IN (SELECT id FROM you) AND b_id IN (SELECT id FROM me))`).bind(me, hash);
-export const block = async (d: Deps, me: string, r: Reportable) => { const now = await one<{ id: string }>(d, 'SELECT id FROM users WHERE email_hash=? AND id<>?', r.email_hash, r.id); return d.db.batch([...(now ? endStatements(d, me, now.id) : []), noUse(d, me, r.email_hash), d.db.prepare('INSERT OR IGNORE INTO blocks (id,from_id,to_hash,to_id,label,at) VALUES (?,?,?,?,?,?)').bind(randomId(), me, r.email_hash, r.id, r.nickname, d.now()), ...endStatements(d, me, r.id)]); };
+  UPDATE ${t} SET no_use=1 WHERE (a_id IN (SELECT id FROM me) AND b_id IN (SELECT id FROM you)) OR (a_id IN (SELECT id FROM you) AND b_id IN (SELECT id FROM me))`).bind(me, hash));
+export const block = async (d: Deps, me: string, r: Reportable) => { const now = await one<{ id: string }>(d, 'SELECT id FROM users WHERE email_hash=? AND id<>?', r.email_hash, r.id); return d.db.batch([...(now ? endStatements(d, me, now.id) : []), d.db.prepare('INSERT OR IGNORE INTO blocks (id,from_id,to_hash,to_id,label,at) VALUES (?,?,?,?,?,?)').bind(randomId(), me, r.email_hash, r.id, r.nickname, d.now()), ...endStatements(d, me, r.id), ...noUse(d, me, r.email_hash)]); };
 
 /** 会話を残すことへの同意を取り消した人の、7日を過ぎた会話を消す。 */
 export const dropKept = (d: Deps, me: string) => d.db.prepare('DELETE FROM matches WHERE (a_id=?1 OR b_id=?1) AND ended_at<?2').bind(me, d.now() - LIMITS.endedTalkDays * DAY);

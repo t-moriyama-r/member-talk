@@ -288,7 +288,7 @@ member.post('/u/:id/report', async (c) => {
   if (!(await S.rateLimit(d, 'report:' + u.id, 10, 86400000))) return ReportForm(c, r, '今日の通報の上限に達しました。急ぐときは警察相談専用電話 #9110 へご相談ください。');
   const id = randomId(), detail = String(f.detail ?? '').trim().slice(0, 500);
   const last = LIMITS.reportEvidence.find((n) => String(n) === f.attach), talk = last && r.match_id ? await S.evidence(d, u.id, r.match_id, last, Number(f.near) || 0) : null;
-  await d.db.batch([S.noUse(d, u.id, r.email_hash), d.db.prepare('INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,match_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(
+  await d.db.batch([...S.noUse(d, u.id, r.email_hash), d.db.prepare('INSERT INTO reports (id,reporter_id,target_id,target_no,target_hash,category,detail_enc,evidence,match_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(
     id, u.id, r.id, r.member_no, r.email_hash, cat, detail ? await d.keys.seal('report:' + id, detail) : null, talk ? JSON.stringify(talk) : null, talk ? r.match_id : null, d.now())]);
   if (f.block) await S.block(d, u.id, r);
   const tell = S.tellReports(d).catch(() => console.error('report notice failed')); // 送れなければ、定期処理がもう一度送る
