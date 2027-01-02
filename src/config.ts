@@ -49,6 +49,14 @@ export const LIMITS = {
   statsMinTalks: 20,     // メッセージのあった会話がこれより少ない月は、管理画面に出さない(仮)
   statsMinPart: 5,       // 割合の元になる会話がこれより少ないときも出さない(仮)
   statsWaitDays: 10,     // 月が終わってから出すまでの日数。通報に備える7日と、数える時間(仮)
+  paceWeeks: 4,          // 連絡のペースを数える期間(仮)
+  paceWaitDays: 14,      // 同意してから目安を出すまでの日数(仮)
+  paceMinTalks: 3,       // 目安を出すのに要る会話の数(仮)
+  paceMinTrips: 5,       // 1件の会話に要る往復の数(仮)
+  paceTalks: 30,         // 1人について読む会話の数。最近やり取りした順(仮)
+  paceMessages: 1000,    // 目安の計算で、1件の会話から読むメッセージの数。新しいほうから(仮)
+  paceOwnMessages: 5000, // 本人が開く記録で、1件の会話から読む数。4週間で1日180通ほど(仮)
+  pacesPerRun: 5,        // 1回の定期処理で計算し直す人数(仮)。1日に720人まで進む
   ownerNoticeMinutes: 10, // 通報の知らせを続けて送る間隔(仮)
   ownerReportsPerDay: { urgent: 5, other: 3 }, // 1日に送る、通報の知らせの数。急ぐもの(18歳未満など)は別に数える。超えた分は、まとめの知らせに入る(仮)
   ownerDigestHours: [9, 18], // 書類や入金の知らせをまとめて送る時刻(日本時間、仮)
@@ -84,6 +92,14 @@ export const LIMITS = {
 export const AREAS = ['都心(千代田・中央・港)', '23区 東部', '23区 西部', '23区 南部', '23区 北部', '多摩 東部', '多摩 西部'] as const;
 export const TOPICS = ['雑談', 'ごはん・お酒', '映画・本', '音楽', '旅行', '運動', 'ゲーム', '仕事の話', '子育ての話', '夫婦の悩み'] as const;
 export const STYLES = ['メッセージだけがいい', 'まずはメッセージから', 'お茶や食事もしてみたい'] as const;
+/** 希望する連絡のペース。本人が選ぶ。最後の1つは、選んでいない人にも使う */
+export const WISHES = ['毎日少しずつ', '2〜3日に1回', '週に1回くらい', '決めていない'] as const;
+export const NO_WISH = WISHES[3];
+/** 連絡のペースの目安。並び順が paces の番号になる */
+export const PACE_TALK = ['1日に3往復以上', '1日に1〜2往復', '2〜3日に1往復', '週に1往復くらい'] as const;
+export const PACE_REPLY = ['その日のうち', '次の日まで', '2〜3日', 'ゆっくり(4日以上)'] as const;
+/** 連絡のペースの同意の文(views/ui.tsx の PaceUse と PaceTerms)の番号。文の中身を変えたら1つ上げる。上げると、前の同意は効かなくなる */
+export const PACE_TERMS = 1;
 export const TIMES = ['平日の昼', '平日の夜', '週末の昼', '週末の夜'] as const;
 export const DOC_TYPES = ['運転免許証', 'マイナンバーカード(表面)', 'パスポート', '在留カード', '健康保険の資格確認書'] as const;
 /** 性別が書かれている書類。女性は無料なので、女性として登録する人だけ、この中から出してもらう */

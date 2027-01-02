@@ -61,9 +61,9 @@ export interface User {
   id: string; member_no: string; email_hash: string; email_enc: string;
   gender: 'f' | 'm' | null; birth_year: number | null;
   status: 'active' | 'suspended' | 'left'; suspended_at: number | null; money_op: string; age_status: 'none' | 'pending' | 'approved' | 'rejected';
-  queued_at: number | null; admitted_at: number | null; paid_until: number | null; privacy_at: number | null; talk_ok: string | null;
+  queued_at: number | null; admitted_at: number | null; paid_until: number | null; privacy_at: number | null; talk_ok: string | null; pace_ok: number | null; pace_at: number | null;
   hidden: number; notify: number; seen_day: string | null; likes_seen_at: number; created_at: number;
-  nickname: string | null; // profiles から
+  nickname: string | null; wish: string | null; // profiles から
 }
 export type Vars = { deps: Deps; user: User; admin: string };
 export type AppEnv = { Variables: Vars };

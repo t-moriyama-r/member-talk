@@ -66,7 +66,7 @@ function helpers() {
 const now = () => Date.now() + offset;
 const WHO: Record<Actor, string> = { misaki: 'みさきさん(女性・無料)', kenji: 'けんじさん(男性・まだ支払っていない)', new: 'はじめて登録する人', admin: '運営者' };
 const TIP: Record<Actor, string> = {
-  misaki: '「お相手から」で、届いたいいねに返せます。「メッセージ」では、けんじさんと話せます。', kenji: 'メッセージが届いていますが、支払うまで読めません。マイページの「お支払い」で申し込み、「運営者」に替えて入金を確定すると読めます。',
+  misaki: '「お相手から」で、届いたいいねに返せます。「メッセージ」では、けんじさんと話せます。だいすけさんとの会話では「ふたりのペース」、マイページでは「連絡のペース」を見られます。', kenji: 'メッセージが届いていますが、支払うまで読めません。マイページの「お支払い」で申し込み、「運営者」に替えて入金を確定すると読めます。',
   new: '好きなメールアドレスで登録を試せます。メールは実際には送らず、確認コードはこの下に出ます。', admin: '年齢確認、写真、入金、順番待ち、通報を処理できます。',
 };
 function bar() {
@@ -83,8 +83,8 @@ async function boot() {
   for (const [k, t] of Object.entries(info.tokens)) sess[k] = { t }; sess.new = {}; sess.admin = {};
   Object.assign(url, { misaki: '/search', kenji: '/search', new: '/', admin: '/admin' });
 }
-const LIST = (): [string, string, string][] => [['new', '/', '最初の画面'], ['new', '/login', 'ログイン・登録'], ['s_basic', '/start/basic', '基本の情報'], ['s_profile', '/start/profile', 'プロフィール'], ['s_privacy', '/start/privacy', '公開範囲'], ['s_age', '/start/age', '年齢確認'], ['s_status', '/start/status', '確認中'], ['s_wait', '/start/status', '男性の順番待ち'],
-  ['misaki', '/search', 'さがす'], ['misaki', `/u/${info.ids.m1}`, '相手のプロフィール'], ['misaki', '/likes', 'お相手から'], ['misaki', '/talk', 'メッセージの一覧'], ['misaki', `/talk/${info.match}`, 'メッセージ'], ['kenji', `/talk/${info.match}`, '男性が支払う前'], ['kenji', '/me/pay', 'お支払い'], ['misaki', '/me', 'マイページ'], ['misaki', '/me/photo', '写真'], ['misaki', '/me/privacy', '公開範囲とお知らせ'], ['misaki', `/u/${info.ids.m1}/report`, '通報・ブロック'], ['misaki', '/me/leave', '退会']];
+const LIST = (): [string, string, string][] => [['new', '/', '最初の画面'], ['new', '/login', 'ログイン・登録'], ['s_basic', '/start/basic', '基本の情報'], ['s_profile', '/start/profile', 'プロフィール'], ['s_privacy', '/start/privacy', '公開範囲'], ['s_age', '/start/pace', '連絡のペースを見せる'], ['s_age', '/start/age', '年齢確認'], ['s_status', '/start/status', '確認中'], ['s_wait', '/start/status', '男性の順番待ち'],
+  ['misaki', '/search', 'さがす'], ['misaki', `/u/${info.ids.m1}`, '相手のプロフィール'], ['misaki', '/likes', 'お相手から'], ['misaki', '/talk', 'メッセージの一覧'], ['misaki', `/talk/${info.match}`, 'メッセージ'], ['misaki', `/talk/${info.match2}?pace=1`, 'ふたりのペース'], ['kenji', `/talk/${info.match}`, '男性が支払う前'], ['kenji', '/me/pay', 'お支払い'], ['misaki', '/me', 'マイページ'], ['misaki', '/me/pace', '連絡のペース'], ['misaki', '/me/photo', '写真'], ['misaki', '/me/privacy', '公開範囲とお知らせ'], ['misaki', `/u/${info.ids.m1}/report`, '通報・ブロック'], ['misaki', '/me/leave', '退会']];
 async function gallery() {
   const g = $('#gallery'); g.replaceChildren();
   for (const [k, p, t] of LIST()) {

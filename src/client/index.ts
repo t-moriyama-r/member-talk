@@ -94,7 +94,7 @@ export function start(root: ParentNode, net: Net): () => void {
     const t = setInterval(() => { if (Date.now() - touched < 600_000) void check(); }, 60_000);
     document.addEventListener('visibilitychange', shown); document.addEventListener('pointerdown', seen); document.addEventListener('keydown', seen);
     stops.push(() => { clearInterval(t); document.removeEventListener('visibilitychange', shown); document.removeEventListener('pointerdown', seen); document.removeEventListener('keydown', seen); });
-    requestAnimationFrame(down);
+    if (!root.querySelector('[data-stay]')) requestAnimationFrame(down); // 「ふたりのペース」を開いたときは、上に出した表を見せたままにする
   }
   for (const t of all<HTMLTextAreaElement>('.composer textarea')) { const fit = () => { t.style.height = 'auto'; t.style.height = `${Math.min(140, t.scrollHeight + 2)}px`; }; t.addEventListener('input', fit); if (t.value) fit(); }
   return () => stops.forEach((s) => s());
