@@ -1,4 +1,4 @@
-import { DAY, LIMITS, REPORT_CATEGORIES } from './config.ts';
+import { DAY, LIMITS, PACE_TERMS, REPORT_CATEGORIES } from './config.ts';
 import { randomDigits, randomId } from './crypto.ts';
 import type { Deps, User } from './deps.ts';
 import { jstDay } from './util.ts';
@@ -14,7 +14,7 @@ export const setSetting = (d: Deps, k: string, v: string) =>
 export const audit = (d: Deps, actor: string, action: string, target: string | null = null) =>
   run(d, 'INSERT INTO audit_log (actor,action,target,at) VALUES (?,?,?,?)', actor, action, target, d.now());
 
-const USER = 'SELECT u.*, p.nickname FROM users u LEFT JOIN profiles p ON p.user_id=u.id';
+const USER = 'SELECT u.*, p.nickname, p.wish FROM users u LEFT JOIN profiles p ON p.user_id=u.id';
 export const userById = (d: Deps, id: string) => one<User>(d, `${USER} WHERE u.id=?`, id);
 export const userByNo = (d: Deps, no: string) => one<User>(d, `${USER} WHERE u.member_no=?`, no);
 
@@ -109,7 +109,7 @@ export async function startSession(d: Deps, userId: string): Promise<string> {
 }
 export async function sessionUser(d: Deps, token: string | undefined): Promise<User | null> {
   if (!token) return null;
-  return one<User>(d, `SELECT u.*, p.nickname FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN profiles p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>? AND u.status<>'left'`,
+  return one<User>(d, `SELECT u.*, p.nickname, p.wish FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN profiles p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>? AND u.status<>'left'`,
     await d.keys.hash('session', token), d.now());
 }
 export const emailOf = (d: Deps, u: { id: string; email_enc: string }) => d.keys.open('email:' + u.id, u.email_enc);
@@ -145,9 +145,16 @@ export const VISIBLE = `${READY} AND u.id<>?1
 export interface Card {
   id: string; gender: 'f' | 'm'; birth_year: number; seen_day: string | null; created_at: number;
   nickname: string; area: string; topics: string; style: string; times: string; about: string;
+  wish: string; /** 目安の番号2つ('1-0' の形)。出せないときは、わけを問わず null */ pace: string | null;
   blur: string | null; clear_ok: number; liked: number; likes_me: number; match_id: string | null;
 }
-export const CARD = `u.id, u.gender, u.birth_year, u.seen_day, u.created_at, p.nickname, p.area, p.topics, p.style, p.times, p.about,
+/**
+ * SQL: 見る人 ?1 に出してよい、u の連絡のペースの目安。二人とも、いまの文で同意しているときだけ出す。会話が始まった相手には出さない(終わったあとも、行が残る間は出さない)。
+ * 会員どうしの画面に目安を出す場所は、ここを通る CARD だけにする。
+ */
+const PACE = `(SELECT e.talk||'-'||e.reply FROM paces e JOIN users v ON v.id=?1 WHERE e.user_id=u.id AND u.pace_ok=${PACE_TERMS} AND v.pace_ok=${PACE_TERMS}
+    AND NOT EXISTS (SELECT 1 FROM matches m WHERE m.a_id=MIN(?1,u.id) AND m.b_id=MAX(?1,u.id)))`;
+export const CARD = `u.id, u.gender, u.birth_year, u.seen_day, u.created_at, p.nickname, p.area, p.topics, p.style, p.times, p.about, p.wish, ${PACE} AS pace,
   (SELECT f.blur FROM photos f WHERE f.user_id=u.id AND f.status='approved') AS blur,
   EXISTS (SELECT 1 FROM photo_grants g WHERE g.owner_id=u.id AND g.viewer_id=?1) AS clear_ok,
   EXISTS (SELECT 1 FROM likes l WHERE l.from_id=?1 AND l.to_id=u.id) AS liked,
@@ -179,10 +186,11 @@ export async function like(d: Deps, me: User, other: Card): Promise<LikeResult> 
   return { ok: true, matchId: m!.id };
 }
 
-export interface MatchRow { id: string; other: string; read_at: number; created_at: number; last_at: number; last_sender: string | null }
+export interface MatchRow { id: string; other: string; read_at: number; created_at: number; last_at: number; last_sender: string | null; /** 1: 二人とも、連絡のペースを見せることに同意している */ pace: number }
 /** 自分が入っていて、相手がまだ見える会話だけを返す。 */
 export const matchFor = (d: Deps, me: string, id: string) => one<MatchRow>(d,
-  `SELECT m.id, u.id AS other, CASE WHEN m.a_id=?1 THEN m.a_read_at ELSE m.b_read_at END AS read_at, m.created_at, m.last_at, m.last_sender
+  `SELECT m.id, u.id AS other, CASE WHEN m.a_id=?1 THEN m.a_read_at ELSE m.b_read_at END AS read_at, m.created_at, m.last_at, m.last_sender,
+     (u.pace_ok IS ${PACE_TERMS} AND (SELECT pace_ok FROM users WHERE id=?1) IS ${PACE_TERMS}) AS pace
    FROM matches m JOIN users u ON u.id=CASE WHEN m.a_id=?1 THEN m.b_id ELSE m.a_id END LEFT JOIN profiles p ON p.user_id=u.id
    WHERE m.id=?2 AND m.ended_at IS NULL AND (m.a_id=?1 OR m.b_id=?1) AND ${VISIBLE}`, me, id);
 /** 既読は「読み込んだ時点の最後のメッセージ」まで。読む間に届いた分は未読のまま残る。 */
@@ -381,13 +389,13 @@ export async function leaving(d: Deps, id: string): Promise<{ list: D1PreparedSt
     ...clean(d, id, files),
     ...['payments', 'refunds'].map((t) => d.db.prepare(`UPDATE ${t} SET user_id=NULL WHERE user_id=?`).bind(id)),
     d.db.prepare('UPDATE matches SET ended_at=?2 WHERE ended_at IS NULL AND (a_id=?1 OR b_id=?1)').bind(id, now),
-    ...['sessions', 'age_checks', 'photos', 'hidden_contacts', 'member_usage', 'outbox'].map((t) => d.db.prepare(`DELETE FROM ${t} WHERE user_id=?`).bind(id)),
+    ...['sessions', 'age_checks', 'photos', 'hidden_contacts', 'member_usage', 'outbox', 'paces'].map((t) => d.db.prepare(`DELETE FROM ${t} WHERE user_id=?`).bind(id)),
     ...['likes', 'passes'].map((t) => d.db.prepare(`DELETE FROM ${t} WHERE from_id=?1 OR to_id=?1`).bind(id)),
     d.db.prepare('DELETE FROM photo_grants WHERE owner_id=?1 OR viewer_id=?1').bind(id),
     d.db.prepare('DELETE FROM blocks WHERE from_id=?').bind(id),
-    d.db.prepare("UPDATE profiles SET area='', topics='[]', style='', times='[]', about='' WHERE user_id=?").bind(id),
+    d.db.prepare("UPDATE profiles SET area='', topics='[]', style='', times='[]', about='', wish='' WHERE user_id=?").bind(id),
     d.db.prepare(`UPDATE users SET status='left', left_at=?2, left_hash=email_hash, email_hash='left:'||id, email_enc='', gender=NULL, birth_year=NULL, age_status='none', age_checked_day=NULL,
-      queued_at=NULL, admitted_at=NULL, paid_until=NULL, suspended_at=NULL, money_op='left', hidden=0, notify=0, likes_seen_at=0, created_at=?2, seen_day=NULL, notified_day=NULL, terms_at=NULL, privacy_at=NULL WHERE id=?1 AND status<>'left'`).bind(id, now),
+      queued_at=NULL, admitted_at=NULL, paid_until=NULL, suspended_at=NULL, money_op='left', hidden=0, notify=0, likes_seen_at=0, created_at=?2, seen_day=NULL, notified_day=NULL, terms_at=NULL, privacy_at=NULL, pace_ok=NULL, pace_at=NULL WHERE id=?1 AND status<>'left'`).bind(id, now),
   ] };
 }
 /** 登録ごと、すぐに消す。18歳未満だった人に使う(会話はまだ始まっていない)。 */

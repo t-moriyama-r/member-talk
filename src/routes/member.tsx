@@ -1,22 +1,23 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { cancelNext, leave, nextPayment, openPayment, requestPayment, type Payment, type Refund } from '../billing.ts';
-import { AREAS, docTypesFor, FIXED_MISMATCH, LIMITS, REPORT_CATEGORIES, STYLES, TIMES, TOPICS } from '../config.ts';
+import { AREAS, docTypesFor, FIXED_MISMATCH, LIMITS, NO_WISH, PACE_TERMS, REPORT_CATEGORIES, STYLES, TIMES, TOPICS, WISHES } from '../config.ts';
 import { b64, randomId } from '../crypto.ts';
 import type { AppEnv, C, Deps, User } from '../deps.ts';
 import { checkJpeg } from '../images.ts';
 import { checkMessage, checkProfile } from '../moderation.ts';
+import { myPace, myRecord, paceAgreed, pairRecord, setPace, weekStart } from '../pace.ts';
 import * as S from '../store.ts';
 import { ageBand, dateTimeLabel, dayLabel, jstDay, jstYear, maskEmail, normalizeEmail, parseList, pick, pickMany, seenLabel, timeLabel, yen } from '../util.ts';
-import { Checks, Empty, Face, Flash, Head, Icon, LinkRow, Options, Page, PersonCard, Rows, Tabs, TalkUse } from '../views/ui.tsx';
+import { Checks, Empty, Face, Flash, Head, Icon, LinkRow, Options, PaceBars, PaceBox, paceOf, PaceTerms, PaceUse, Page, PersonCard, Rows, Tabs, TalkUse } from '../views/ui.tsx';
 
 export const member = new Hono<AppEnv>();
 
 /** 段階ごとに開ける場所。ここに無い場所は、最後の段階(ready)の人だけが使える。 */
 const ALWAYS = /^\/(home|logout|me\/leave|start\/status)$/;
 const STEP: Record<S.Stage, RegExp> = {
-  basic: /^\/start\/basic$/, profile: /^\/start\/profile$/, privacy: /^\/start\/privacy$/, age: /^\/(start\/age|me\/(pay(\/.*)?|privacy|contacts(\/.*)?))$/,
-  age_pending: /^\/(start\/status|me\/(photo(\/delete)?|pay(\/.*)?|privacy|contacts(\/.*)?))$/, waiting: /^\/(start\/status|me\/(photo(\/delete)?|edit|privacy|contacts(\/.*)?))$/, suspended: /^\/(start\/status|me\/(pay(\/.*)?|privacy|contacts(\/.*)?))$/, ready: /^/,
+  basic: /^\/start\/basic$/, profile: /^\/start\/profile$/, privacy: /^\/start\/privacy$/, age: /^\/(start\/(age|pace)|me\/(pay(\/.*)?|privacy|pace|contacts(\/.*)?))$/,
+  age_pending: /^\/(start\/status|me\/(photo(\/delete)?|pay(\/.*)?|privacy|pace|contacts(\/.*)?))$/, waiting: /^\/(start\/status|me\/(photo(\/delete)?|edit|privacy|pace|contacts(\/.*)?))$/, suspended: /^\/(start\/status|me\/(pay(\/.*)?|privacy|pace|contacts(\/.*)?))$/, ready: /^/,
 };
 const HOME: Record<S.Stage, string> = {
   basic: '/start/basic', profile: '/start/profile', privacy: '/start/privacy', age: '/start/age', age_pending: '/start/status', waiting: '/start/status', suspended: '/start/status', ready: '/search',
@@ -87,12 +88,13 @@ member.post('/start/basic', async (c) => {
   return back(c, '/start/profile');
 });
 
-interface Prof { nickname: string; area: string; topics: string; style: string; times: string; about: string }
+interface Prof { nickname: string; area: string; topics: string; style: string; times: string; about: string; wish: string }
 const ProfileFields = ({ p }: { p: Partial<Prof> }) => <>
   <label for="nickname">ニックネーム</label><input id="nickname" name="nickname" maxlength={12} required value={p.nickname} /><p class="note">本名や、ほかのSNSと同じ名前は避けてください。</p>
   <label for="area">暮らしている地域</label><Options name="area" all={AREAS} value={p.area} />
   <fieldset><legend>話したいこと(3つまで)</legend><Checks name="topics" all={TOPICS} value={parseList(p.topics ?? '[]')} /></fieldset>
   <fieldset><legend>希望するやり取り</legend><Checks name="style" type="radio" all={STYLES} value={[p.style ?? '']} /></fieldset>
+  <fieldset><legend>希望する連絡のペース</legend><Checks name="wish" type="radio" all={WISHES} value={[p.wish || NO_WISH]} /><p class="note">プロフィールに出ます。いつでも変えられます。</p></fieldset>
   <fieldset><legend>返事をしやすい時間</legend><Checks name="times" all={TIMES} value={parseList(p.times ?? '[]')} /></fieldset>
   <label for="about">自己紹介(300字まで)</label><textarea id="about" name="about" rows={5} maxlength={300}>{p.about}</textarea><p class="note">勤務先、住んでいる町、家族の名前は書かないでください。</p>
 </>;
@@ -101,12 +103,13 @@ async function readProfile(c: C): Promise<{ p: Prof; bad: string | null }> {
   const p: Prof = {
     nickname: String(f.nickname ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().slice(0, 12), area: pick(AREAS, f.area) ?? '',
     topics: JSON.stringify(topics), style: pick(STYLES, f.style) ?? '', times: JSON.stringify(pickMany(TIMES, f.times, 4)), about: String(f.about ?? '').replace(/\r\n/g, '\n').trim().slice(0, 300),
+    wish: pick(WISHES, f.wish) ?? NO_WISH,
   };
   const v = checkProfile(p.nickname + '\n' + p.about);
   return { p, bad: !p.nickname || !p.area || !p.style ? 'ニックネーム、地域、希望するやり取りを入れてください。' : topics.length > 3 ? '話したいことは3つまで選べます。' : v.ok ? null : v.reason };
 }
-const saveProfile = (c: C, p: Prof) => S.run(c.get('deps'), `INSERT INTO profiles (user_id,nickname,area,topics,style,times,about) VALUES (?1,?2,?3,?4,?5,?6,?7)
-  ON CONFLICT(user_id) DO UPDATE SET nickname=?2, area=?3, topics=?4, style=?5, times=?6, about=?7`, c.get('user').id, p.nickname, p.area, p.topics, p.style, p.times, p.about);
+const saveProfile = (c: C, p: Prof) => S.run(c.get('deps'), `INSERT INTO profiles (user_id,nickname,area,topics,style,times,about,wish) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+  ON CONFLICT(user_id) DO UPDATE SET nickname=?2, area=?3, topics=?4, style=?5, times=?6, about=?7, wish=?8`, c.get('user').id, p.nickname, p.area, p.topics, p.style, p.times, p.about, p.wish);
 
 const StartProfile = (c: C, p: Partial<Prof>, bad?: string) => Bare(c, 'プロフィール', <><Steps n={2} /><Flash text={bad} bad /><form method="post" action="/start/profile" class="form"><ProfileFields p={p} /><button class="btn wide">次へ</button></form></>, { status: bad ? 400 : 200 });
 member.get('/start/profile', (c) => StartProfile(c, {}));
@@ -127,8 +130,11 @@ member.post('/start/privacy', async (c) => {
   if (list.some((x) => !x)) return StartPrivacy(c, { hidden: !!f.hidden, emails: raw, talk: !!talkOk(d, f.talk_ok) }, 'メールアドレスの形が正しくないものがあります。');
   for (const e of list) await addContact(d, u.id, e!);
   await S.run(d, 'UPDATE users SET hidden=?, talk_ok=?, privacy_at=? WHERE id=?', f.hidden ? 1 : 0, talkOk(d, f.talk_ok), d.now(), u.id);
-  return back(c, '/start/age');
+  return back(c, '/start/pace');
 });
+// 連絡のペースを見せることへの同意。任意なので、ここを開かずに年齢確認へ進んでもよい
+member.get('/start/pace', (c) => Bare(c, '連絡のペースを見せる', <><Steps n={3} /><form method="post" action="/start/pace" class="form"><PaceUse on={c.get('user').pace_ok === PACE_TERMS} contact={cfg(c).operator.mail} /><button class="btn wide">この内容で保存する</button></form></>));
+member.post('/start/pace', async (c) => { await setPace(c.get('deps'), c.get('user').id, paceAgreed((await c.req.parseBody()).pace_ok)); return back(c, '/start/age'); });
 /** 画面に出ていた「使う目的」が、いまの目的と同じときだけ同意にする。古い画面から送られた同意は受け取らない */
 const talkOk = (d: Deps, shown: unknown) => (d.config.talkUse && shown === d.config.talkUse ? d.config.talkUse : null);
 const addContact = async (d: Deps, me: string, email: string) => S.run(d, 'INSERT OR IGNORE INTO hidden_contacts (id,user_id,email_hash,hint) VALUES (?,?,?,?)', randomId(), me, await d.keys.hash('email', email), maskEmail(email));
@@ -180,7 +186,7 @@ member.get('/start/status', async (c) => {
   return Bare(c, '確認中', <>{notice}<Empty title="書類の画像を受け取りました"><p>通常24時間以内に確認し、終わったらメールでお知らせします。画像は確認のあとすぐに消します。</p><LinkRow href="/me/photo" label="待っている間に写真を用意する" /><Held u={u} /><Leave /></Empty></>);
 });
 /** 使えない間も、返金と同意の取り消しはできるようにする。 */
-const Held = ({ u }: { u: User }) => <>{u.gender === 'm' && u.admitted_at ? <LinkRow href="/me/pay" label="お支払いと返金" /> : null}{u.talk_ok ? <LinkRow href="/me/privacy" label="会話のデータを使うことへの同意を見直す" /> : null}</>;
+const Held = ({ u }: { u: User }) => <>{u.gender === 'm' && u.admitted_at ? <LinkRow href="/me/pay" label="お支払いと返金" /> : null}{u.talk_ok ? <LinkRow href="/me/privacy" label="会話のデータを使うことへの同意を見直す" /> : null}{u.pace_ok ? <LinkRow href="/me/pace" label="連絡のペースを見せることへの同意を見直す" /> : null}</>;
 const Leave = () => <p class="subs"><a class="sub" href="/me/leave">退会する</a></p>;
 
 // ---- さがす ----
@@ -188,21 +194,23 @@ const AGE_FILTER = ['20代', '30代', '40代', '50代', '60代以上'] as const;
 member.get('/search', async (c) => {
   const d = c.get('deps'), u = c.get('user'), q = c.req.query(), y = jstYear(d.now());
   const area = pick(AREAS, q.area), age = pick(AGE_FILTER, q.age), topic = pick(TOPICS, q.topic), page = Math.min(50, Math.max(0, Number(q.p) || 0)) | 0;
+  // 希望が近い人: 自分と同じ希望を選んだ人。使うのは本人が選んだ希望だけで、数えた目安では絞らない
+  const wish = u.wish && u.wish !== NO_WISH ? u.wish : '', near = !!wish && q.near === '1';
   const from = age ? Number(age.slice(0, 2)) : 0, to = age ? (from === 60 ? 199 : from + 9) : 199;
   const rows = await S.all<S.Card>(d, `SELECT ${S.CARD} ${S.FROM} WHERE u.gender=?2 AND ${S.VISIBLE}
       AND NOT EXISTS (SELECT 1 FROM passes x WHERE x.from_id=?1 AND x.to_id=u.id)
       AND NOT EXISTS (SELECT 1 FROM matches m WHERE m.ended_at IS NULL AND m.a_id=MIN(?1,u.id) AND m.b_id=MAX(?1,u.id))
-      AND (?3='' OR p.area=?3) AND (?4='' OR instr(p.topics, ?4)>0) AND u.birth_year BETWEEN ?5 AND ?6
+      AND (?3='' OR p.area=?3) AND (?4='' OR instr(p.topics, ?4)>0) AND u.birth_year BETWEEN ?5 AND ?6 AND (?9='' OR p.wish=?9)
     ORDER BY u.seen_day DESC, u.id LIMIT ?7 OFFSET ?8`,
-    u.id, u.gender === 'f' ? 'm' : 'f', area ?? '', topic ? JSON.stringify(topic) : '', y - to, y - from, LIMITS.pageSize + 1, page * LIMITS.pageSize);
-  const qs = (p: number) => '/search?' + new URLSearchParams({ ...(age && { age }), ...(area && { area }), ...(topic && { topic }), p: String(p) });
+    u.id, u.gender === 'f' ? 'm' : 'f', area ?? '', topic ? JSON.stringify(topic) : '', y - to, y - from, LIMITS.pageSize + 1, page * LIMITS.pageSize, near ? wish : '');
+  const qs = (p: number, n = near) => '/search?' + new URLSearchParams({ ...(age && { age }), ...(area && { area }), ...(topic && { topic }), ...(n && { near: '1' }), p: String(p) });
   const on = [age, area?.replace(/\(.*/, ''), topic].filter(Boolean).join('・');
   return Main(c, '/search', 'さがす', <>
-    <details class="filter"><summary><Icon n="filter" />{on || '条件をえらぶ'}</summary>
-      <form method="get" action="/search" class="form"><label for="age">年代</label><Options name="age" all={AGE_FILTER} value={age} empty="指定しない" /><label for="area">地域</label><Options name="area" all={AREAS} value={area} empty="指定しない" /><label for="topic">話したいこと</label><Options name="topic" all={TOPICS} value={topic} empty="指定しない" /><button class="btn wide">この条件でさがす</button></form>
-    </details>
+    <div class="filters"><details class="filter"><summary><Icon n="filter" />{on || '条件をえらぶ'}</summary>
+      <form method="get" action="/search" class="form"><label for="age">年代</label><Options name="age" all={AGE_FILTER} value={age} empty="指定しない" /><label for="area">地域</label><Options name="area" all={AREAS} value={area} empty="指定しない" /><label for="topic">話したいこと</label><Options name="topic" all={TOPICS} value={topic} empty="指定しない" />{near ? <input type="hidden" name="near" value="1" /> : null}<button class="btn wide">この条件でさがす</button></form>
+    </details>{wish ? <a class={near ? 'near on' : 'near'} href={qs(0, !near)} aria-pressed={near ? 'true' : 'false'} role="button">希望のペースが近い人</a> : null}</div>
     {rows.length ? <div class="grid">{rows.slice(0, LIMITS.pageSize).map((r) => <PersonCard c={r} now={d.now()} />)}</div>
-      : <Empty title="条件に合う方が見つかりませんでした"><p>{on ? '条件を減らすと見つかりやすくなります。' : '新しい会員が増えると、ここに表示されます。'}</p>{on ? <a class="btn line" href="/search">条件をはずす</a> : null}</Empty>}
+      : <Empty title="条件に合う方が見つかりませんでした"><p>{on || near ? '条件を減らすと見つかりやすくなります。' : '新しい会員が増えると、ここに表示されます。'}</p>{on || near ? <a class="btn line" href="/search">条件をはずす</a> : null}</Empty>}
     <div class="pager">{page ? <a href={qs(page - 1)}>前へ</a> : <span />}{rows.length > LIMITS.pageSize ? <a href={qs(page + 1)}>次へ</a> : null}</div>
   </>, { pad: false });
 });
@@ -220,9 +228,10 @@ async function Profile(c: C, r: S.Card, bad?: string) {
         <Flash text={bad} bad />
         <h2 class="who">{ageBand(r.birth_year, now)}<small>{r.area}</small></h2>
         <p class="marks"><span class="ok"><Icon n="check" />年齢確認済み</span><span>{seenLabel(r.seen_day, now)}</span></p>
+        <PaceBox wish={r.wish} pace={paceOf(r.pace)} times={times.length ? times.join('、') : '未回答'} />
         <h3>自己紹介</h3><p class="about">{r.about || 'まだ書かれていません。'}</p>
         <h3>話したいこと</h3><p class="tags">{parseList(r.topics).map((t) => <span>{t}</span>)}</p>
-        <Rows rows={[['希望するやり取り', r.style], ['返事をしやすい時間', times.length ? times.join('、') : '未回答']]} />
+        <Rows rows={[['希望するやり取り', r.style]]} />
         <p class="subs"><a class="sub" href={`/u/${r.id}/report`}>この方を通報・ブロックする</a></p>
       </div>
     </main>
@@ -329,6 +338,8 @@ async function Room(c: C, mid: string, bad?: string, draft?: string) {
   const paid = S.hasPaid(d, u), open = (await S.setting(d, 'messaging_open')) === '1';
   const before = Number(c.req.query('before')) || undefined, list = paid ? await S.messages(d, u.id, mid, -1, LIMITS.messagesPerPage, before) : [];
   if (paid && !before && m.last_at > m.read_at) await S.markRead(d, u.id, mid, m.last_at);
+  // 二人の記録は、開いたときだけ数える(会話を開くたびに数えると、データベースの1日の枠を多く使う)
+  const pair = !!m.pace && paid, weeks = pair && c.req.query('pace') === '1' ? await pairRecord(d, u.id, r.id, mid) : undefined;
   const grant = !!(await S.one(d, 'SELECT 1 FROM photo_grants WHERE owner_id=? AND viewer_id=?', u.id, r.id)), mine = !!(await S.one(d, 'SELECT 1 FROM photos WHERE user_id=?', u.id));
   return c.html(<Page config={cfg(c)} cls="room">
     <Head title={<a href={`/u/${r.id}`}>{r.nickname}</a>} back="/talk" right={<a class="iconbtn" href={`/u/${r.id}/report`} aria-label="通報・ブロック"><Icon n="dots" /></a>} />
@@ -336,6 +347,8 @@ async function Room(c: C, mid: string, bad?: string, draft?: string) {
       <details class="roomtools"><summary><span class="ava"><Face c={r} clear={!!r.clear_ok} /></span><span>{ageBand(r.birth_year, d.now())}・{r.area.replace(/\(.*/, '')}</span><small>写真の許可・会話を終える</small></summary>
         <form method="post" action={`/talk/${mid}/photo`}><p>{mine ? (grant ? '相手に、はっきりした写真を見せています。' : '相手には、ぼかした写真だけが見えています。') : '写真はまだ登録していません。'}</p>{mine ? <button class="btn line small" name="show" value={grant ? 'off' : 'on'}>{grant ? 'ぼかしに戻す' : 'はっきりした写真を見せる'}</button> : <a class="btn line small" href="/me/photo">写真を登録する</a>}</form>
         <form method="post" action={`/talk/${mid}/end`} data-confirm="会話を終えます。お互いの画面からメッセージが消え、元に戻せません。"><p>会話を終えると、お互いの画面からメッセージが消えます。通報に備えて{LIMITS.endedTalkDays}日だけ保管し、そのあと消します。{u.talk_ok && u.talk_ok === d.config.talkUse ? `会話のデータを使うことに同意しているため、相手も同意しているときは、画面に出さずに${LIMITS.keptTalkDays}日まで残します。通報やブロックがあった会話は、${LIMITS.endedTalkDays}日で消します。` : null}</p><button class="btn line small">会話を終える</button></form></details>
+      {weeks !== undefined ? <section class="pair" id="pace"><h3>ふたりのペース<a href={`/talk/${mid}`}>閉じる</a></h3>{weeks ? <><p class="note">1週間のやり取り(往復)</p><PaceBars weeks={weeks} /><p class="note">この画面は、ふたりにだけ見えます。どちらの返事が遅いかは出しません。</p></> : <p class="note">通報した相手との記録は出しません。</p>}</section>
+        : pair ? <a class="pair" href={`/talk/${mid}?pace=1`}>ふたりのペース<small>1週間ごとのやり取りを見る</small></a> : null}
       {paid && (before || list.length === LIMITS.messagesPerPage) ? <p class="older">{list.length === LIMITS.messagesPerPage ? <a href={`/talk/${mid}?before=${list[0]!.seq}`}>前のメッセージ</a> : <span />}{before ? <a href={`/talk/${mid}`}>最新に戻る</a> : null}</p> : null}
       {before && list.length ? <p class="older"><a href={`/u/${r.id}/report?m=${list[Math.floor(list.length / 2)]!.seq}`}>このあたりの会話を通報する</a></p> : null}
       {paid ? <ol class="msgs" data-chat={before ? undefined : `/talk/${mid}/new`}>{list.length ? <Bubbles list={list} /> : <li class="day">マッチしました。最初のメッセージを送りましょう</li>}</ol>
@@ -397,7 +410,7 @@ member.get('/me', async (c) => {
     <Flash text={await S.setting(d, 'notice')} />
     <div class="mecard"><span class="ava big"><Face c={{ id: u.id, blur: f?.blur ?? null, nickname: p.nickname }} /></span><div><b>{p.nickname}</b><small>{ageBand(u.birth_year!, d.now())}・{p.area.replace(/\(.*/, '')}</small></div></div>
     {u.gender === 'm' ? <a class={`plan ${paid ? 'on' : ''}`} href="/me/pay"><b>{paid ? `${dayLabel(u.paid_until!)}までメッセージを使えます` : 'メッセージを使うにはお支払いが必要です'}</b><small>{paid ? '自動更新はありません' : `${d.config.periodDays}日間 ${yen(d.config.price)}`}</small></a> : null}
-    <div class="list"><LinkRow href="/me/edit" label="プロフィール" /><LinkRow href="/me/photo" label="写真" note={f ? PHOTO_STATUS[f.status] : '未登録'} />{u.gender === 'm' ? <LinkRow href="/me/pay" label="お支払い" /> : null}<LinkRow href="/me/privacy" label="公開範囲とお知らせ" note={u.hidden ? 'いいねした相手だけ' : null} /><LinkRow href="/me/blocks" label="ブロックした方" /><LinkRow href="/safety" label="安全への取り組み" /><LinkRow href="/terms" label="利用規約" /></div>
+    <div class="list"><LinkRow href="/me/edit" label="プロフィール" /><LinkRow href="/me/photo" label="写真" note={f ? PHOTO_STATUS[f.status] : '未登録'} />{u.gender === 'm' ? <LinkRow href="/me/pay" label="お支払い" /> : null}<LinkRow href="/me/privacy" label="公開範囲とお知らせ" note={u.hidden ? 'いいねした相手だけ' : null} /><LinkRow href="/me/pace" label="連絡のペース" note={u.pace_ok === PACE_TERMS ? '見せています' : '見せていません'} /><LinkRow href="/me/blocks" label="ブロックした方" /><LinkRow href="/safety" label="安全への取り組み" /><LinkRow href="/terms" label="利用規約" /></div>
     <form method="post" action="/logout"><button class="btn line wide">ログアウト</button></form><Leave /></>, { pad: false });
 });
 const EditPage = (c: C, p: Partial<Prof>, bad?: string) => Bare(c, 'プロフィール', <><Flash text={bad} bad /><form method="post" action="/me/edit" class="form"><ProfileFields p={p} /><button class="btn wide">保存する</button></form></>, { back: '/home', status: bad ? 400 : 200 });
@@ -468,6 +481,21 @@ member.post('/me/privacy', async (c) => {
   ]);
   return back(c, '/me');
 });
+// ---- 連絡のペース ----
+const waitLabel = (ms: number) => (ms < 3600000 ? '1時間以内' : ms < 86400000 ? `約${Math.round(ms / 3600000)}時間` : `約${Math.round(ms / 86400000)}日`);
+member.get('/me/pace', async (c) => {
+  const d = c.get('deps'), u = c.get('user'), on = u.pace_ok === PACE_TERMS, contact = cfg(c).operator.mail;
+  if (!on) return Bare(c, '連絡のペースを見せる', <><Flash text={c.req.query('off') ? '見せるのをやめました。表示と、計算した値は消えました。' : null} /><form method="post" action="/me/pace" class="form"><PaceUse contact={contact} /><button class="btn wide">この内容で保存する</button></form></>, { back: '/home' });
+  const now = d.now(), monday = weekStart(now), e = await myPace(d, u.id), rec = await myRecord(d, u.id), done = e?.day === jstDay(monday) || u.pace_at! >= monday;
+  const mine = e && e.talk !== null && e.reply !== null ? paceOf(`${e.talk}-${e.reply}`) : null;
+  return Bare(c, '連絡のペース', <>
+    <form method="post" action="/me/pace" class="box form"><label class="switch"><span><b>ほかの会員に見せる</b><small>外すと、表示はすぐに消えます。もう一度入れると、そこから数え直します</small></span><input type="checkbox" name="pace_ok" value={String(PACE_TERMS)} checked /></label><button class="btn line wide">保存する</button></form>
+    <PaceBox title="相手からの見え方" wish={u.wish} pace={mine} note={<>次に新しくなる日 {dayLabel(done ? monday + 7 * 86400000 : now)}{done ? '(月)' : null}{mine ? null : <><br />目安は、見せ始めてから{LIMITS.paceWaitDays / 7}週間がたち、{LIMITS.paceMinTrips}往復以上の会話が{LIMITS.paceMinTalks}件以上あると出ます。</>}</>} />
+    <section class="pace"><h3>自分だけに見える記録</h3><p class="note">1週間のやり取り(往復、続いている会話の合計)</p><PaceBars weeks={rec.weeks} /><Rows rows={[['返事までの時間', rec.wait === null ? 'まだありません' : `真ん中の値で${waitLabel(rec.wait)}`]]} /></section>
+    <p class="note">数えるのは、相手も同意している会話だけです。ブロックした相手と、あなたが通報した相手の会話は数えません。</p>
+    <details class="more"><summary>同意した内容を見る</summary><PaceTerms contact={contact} /></details></>, { back: '/home' });
+});
+member.post('/me/pace', async (c) => { const on = paceAgreed((await c.req.parseBody()).pace_ok); await setPace(c.get('deps'), c.get('user').id, on); return back(c, on ? '/me/pace' : '/me/pace?off=1'); });
 member.post('/me/contacts', async (c) => {
   const d = c.get('deps'), u = c.get('user'), e = normalizeEmail((await c.req.parseBody()).email);
   if (!e) return PrivacyPage(c, 'メールアドレスの形が正しくありません。');

@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS users (
   terms_at INTEGER,
   privacy_at INTEGER,                  -- 公開範囲を決めた時刻。決めるまで、ほかの会員に見えない
   talk_ok TEXT,                        -- 会話を残して使うことに、別に同意したときの「使う目的」。目的が変わったら、同意していないものとして扱う。取り消すと NULL
+  pace_ok INTEGER,                     -- 連絡のペースを数えて、ほかの会員に見せることに、別に同意したときの文の番号(config.ts の PACE_TERMS)。番号が変わったら、同意していないものとして扱う
+  pace_at INTEGER,                     -- その同意の時刻。これより前のメッセージは数えない
   left_at INTEGER,
   left_hash TEXT,                      -- 退会した人の照合用の値。通報に備えて7日だけ残す
   created_at INTEGER NOT NULL
@@ -40,7 +42,8 @@ CREATE TABLE IF NOT EXISTS profiles (
   topics TEXT NOT NULL DEFAULT '[]',
   style TEXT NOT NULL,
   times TEXT NOT NULL DEFAULT '[]',
-  about TEXT NOT NULL DEFAULT ''
+  about TEXT NOT NULL DEFAULT '',
+  wish TEXT NOT NULL DEFAULT '決めていない' -- 希望する連絡のペース。本人が選ぶ
 );
 
 CREATE TABLE IF NOT EXISTS age_checks (
@@ -130,6 +133,13 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_match ON messages (match_id, seq);
+-- 連絡のペースは、この索引だけを読んで数える。本文のある行を開かずに済む
+CREATE INDEX IF NOT EXISTS messages_time ON messages (match_id, created_at, sender_id);
+-- 連絡のペースの目安。会員ごとに持つのは、4段階の番号2つと、計算した週の月曜だけ。会話が足りない人は NULL
+CREATE TABLE IF NOT EXISTS paces (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  talk INTEGER, reply INTEGER, day TEXT NOT NULL
+);
 
 -- 相手はアドレスの照合用の値で持つ。相手が退会して登録し直しても、ブロックが続く
 CREATE TABLE IF NOT EXISTS blocks (

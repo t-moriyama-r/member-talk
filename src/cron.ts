@@ -2,6 +2,7 @@ import { DAY, LIMITS } from './config.ts';
 import { ASK, DUE } from './billing.ts';
 import { randomId } from './crypto.ts';
 import type { Deps, User } from './deps.ts';
+import { countPaces } from './pace.ts';
 import { consented, countTalks } from './stats.ts';
 import { all, counts, dropFiles, dropLater, notifyMail, run, setSetting, setting, tellDigest, tellReports, trySend } from './store.ts';
 import { jstDay } from './util.ts';
@@ -103,6 +104,8 @@ export async function housekeeping(d: Deps): Promise<void> {
   }
 
   await countTalks(d).catch(() => console.error('talk count failed')); // 数えられなければ、次の回にやり直す
+
+  await countPaces(d).catch(() => console.error('pace count failed'));
 
   // 新着のお知らせは1人1日1通まで。朝9時から夜9時の間だけ送る
   const hour = Number(new Date(now + 9 * 3600000).getUTCHours());
