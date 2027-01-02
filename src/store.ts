@@ -150,11 +150,11 @@ export interface Card {
 }
 /**
  * SQL: 見る人 ?1 に出してよい、u の連絡のペースの目安。二人とも、いまの文で同意しているときだけ出す。会話が始まった相手には出さない。
- * 会話を終えた相手にも出さない。会話の行が残っているかどうかで決めると、相手が会話のデータを使うことに同意したかが分かるので、終えたときに付く「見送り」で決める。
+ * 会話を終えた相手にも出さない。終えた二人の組(parted)で決め、いいねし直しても、ブロックを取り消しても戻さない。
  * 会員どうしの画面に目安を出す場所は、ここを通る CARD だけにする。
  */
 const PACE = `(SELECT e.talk||'-'||e.reply FROM paces e JOIN users v ON v.id=?1 WHERE e.user_id=u.id AND u.pace_ok=${PACE_TERMS} AND v.pace_ok=${PACE_TERMS}
-    AND NOT ${TALKING} AND NOT EXISTS (SELECT 1 FROM passes z WHERE z.from_id=?1 AND z.to_id=u.id))`;
+    AND NOT ${TALKING} AND NOT EXISTS (SELECT 1 FROM parted z WHERE z.a_id=MIN(?1,u.id) AND z.b_id=MAX(?1,u.id)))`;
 export const CARD = `u.id, u.gender, u.birth_year, u.seen_day, u.created_at, p.nickname, p.area, p.topics, p.style, p.times, p.about, p.wish, ${PACE} AS pace,
   (SELECT f.blur FROM photos f WHERE f.user_id=u.id AND f.status='approved') AS blur,
   EXISTS (SELECT 1 FROM photo_grants g WHERE g.owner_id=u.id AND g.viewer_id=?1) AS clear_ok,
@@ -307,6 +307,7 @@ export async function tellDigest(d: Deps): Promise<void> {
 // ---- 会話の終わりと、通報できる相手 ----
 /** 会話を終える。終わった印を付けて画面から消し、行は残す(論理削除)。いつまで残すかは housekeeping が決める。 */
 export const endStatements = (d: Deps, me: string, other: string) => [
+  d.db.prepare('INSERT OR IGNORE INTO parted (a_id,b_id) SELECT a_id,b_id FROM matches WHERE a_id=MIN(?1,?2) AND b_id=MAX(?1,?2)').bind(me, other),
   d.db.prepare('UPDATE matches SET ended_at=?3 WHERE ended_at IS NULL AND a_id=MIN(?1,?2) AND b_id=MAX(?1,?2)').bind(me, other, d.now()),
   d.db.prepare('DELETE FROM likes WHERE (from_id=?1 AND to_id=?2) OR (from_id=?2 AND to_id=?1)').bind(me, other),
   d.db.prepare('DELETE FROM photo_grants WHERE (owner_id=?1 AND viewer_id=?2) OR (owner_id=?2 AND viewer_id=?1)').bind(me, other),
@@ -393,6 +394,7 @@ export async function leaving(d: Deps, id: string): Promise<{ list: D1PreparedSt
     ...['sessions', 'age_checks', 'photos', 'hidden_contacts', 'member_usage', 'outbox', 'paces'].map((t) => d.db.prepare(`DELETE FROM ${t} WHERE user_id=?`).bind(id)),
     ...['likes', 'passes'].map((t) => d.db.prepare(`DELETE FROM ${t} WHERE from_id=?1 OR to_id=?1`).bind(id)),
     d.db.prepare('DELETE FROM photo_grants WHERE owner_id=?1 OR viewer_id=?1').bind(id),
+    d.db.prepare('DELETE FROM parted WHERE a_id=?1 OR b_id=?1').bind(id),
     d.db.prepare('DELETE FROM blocks WHERE from_id=?').bind(id),
     d.db.prepare("UPDATE profiles SET area='', topics='[]', style='', times='[]', about='', wish='' WHERE user_id=?").bind(id),
     d.db.prepare(`UPDATE users SET status='left', left_at=?2, left_hash=email_hash, email_hash='left:'||id, email_enc='', gender=NULL, birth_year=NULL, age_status='none', age_checked_day=NULL,

@@ -17,12 +17,12 @@ export interface Talk { start: number; trips: number[]; waits: { days: number; m
 
 /**
  * ?1 の人が入っている、続いている会話を読む。?2 から ?3 の前までの分だけ。
- * 読むのは索引(messages_time)だけ。会話ごとに1行の文字にまとめて受け取り、読む行とこちらの計算を減らす。1件の会話から読むのは、新しいほうから paceMessages 件まで。
+ * 読むのは索引(messages_time)だけ。会話ごとに1行の文字にまとめて受け取り、読む行とこちらの計算を減らす。1件の会話から読むのは、新しいほうから max 件まで。
  * 通報やブロックがあった会話(no_use)は、目安にも、ふたりのペースにも、本人の記録にも使わない。どれか1つにだけ残すと、差から、通報されたことが分かってしまう。
  * 全部から外すと、相手が見せるのをやめたときと同じ見え方になる。
  */
-const logs = (only = '') => `SELECT t.start, (SELECT group_concat(v, '') FROM (SELECT CASE WHEN x.sender_id=?1 THEN '+' ELSE '-' END||x.created_at AS v FROM messages x
-      WHERE x.match_id=t.id AND x.created_at>MAX(t.start, ?2-1) AND x.created_at<?3 ORDER BY x.created_at DESC LIMIT ${LIMITS.paceMessages})) AS log
+const logs = (max: number, only = '') => `SELECT t.start, (SELECT group_concat(v, '') FROM (SELECT CASE WHEN x.sender_id=?1 THEN '+' ELSE '-' END||x.created_at AS v FROM messages x
+      WHERE x.match_id=t.id AND x.created_at>MAX(t.start, ?2-1) AND x.created_at<?3 ORDER BY x.created_at DESC LIMIT ${max})) AS log
     FROM (SELECT m.id, MAX(m.created_at-1, a.pace_at, b.pace_at) AS start FROM matches m JOIN users a ON a.id=m.a_id JOIN users b ON b.id=m.b_id
       WHERE m.ended_at IS NULL AND (m.a_id=?1 OR m.b_id=?1) AND a.pace_ok=${PACE_TERMS} AND b.pace_ok=${PACE_TERMS} AND m.no_use=0 ${only} ORDER BY m.last_at DESC LIMIT ${LIMITS.paceTalks}) t`;
 
@@ -59,17 +59,20 @@ export async function countPaces(d: Deps): Promise<void> {
   const to = weekStart(d.now()), from = to - LIMITS.paceWeeks * WEEK, day = jstDay(to);
   if ((await setting(d, 'pace')) === day) return;
   const people = await all<{ id: string; pace_at: number }>(d, `SELECT u.id, u.pace_at FROM users u LEFT JOIN paces e ON e.user_id=u.id
-    WHERE u.pace_ok=${PACE_TERMS} AND u.pace_at<?1 AND (e.day IS NULL OR e.day<?2) ORDER BY e.day LIMIT ?3`, to, day, LIMITS.pacesPerRun);
+    WHERE u.pace_ok=${PACE_TERMS} AND u.pace_at<?1 AND (e.day IS NULL OR e.day<?2) ORDER BY e.day, random() LIMIT ?3`, to, day, LIMITS.pacesPerRun);
   for (const u of people) {
-    // 先に、目安のない行としてその週の印を付ける。1人の計算が途中で落ちても、次の回はほかの人へ進む
+    // 先に、目安のない行としてその週の印を付ける。計算が重くて処理ごと落ちても、次の回はほかの人へ進む
     await run(d, `INSERT INTO paces (user_id,day) SELECT id,?2 FROM users WHERE id=?1 AND pace_ok=${PACE_TERMS} AND pace_at=?3
       ON CONFLICT(user_id) DO UPDATE SET talk=NULL, reply=NULL, day=excluded.day`, u.id, day, u.pace_at);
     if (u.pace_at > to - LIMITS.paceWaitDays * DAY) continue;
     try {
-      const v = levelsOf(talksOf(await all<Row>(d, logs(), u.id, from, to)), from, to);
+      const v = levelsOf(talksOf(await all<Row>(d, logs(LIMITS.paceMessages), u.id, from, to)), from, to);
       // 数えている間に同意が外れたか、入れ直されたら、書かない
       if (v) await run(d, `UPDATE paces SET talk=?2, reply=?3 WHERE user_id=?1 AND day=?4 AND EXISTS (SELECT 1 FROM users WHERE id=?1 AND pace_ok=${PACE_TERMS} AND pace_at=?5)`, u.id, v.talk, v.reply, day, u.pace_at);
-    } catch { console.error('pace not counted'); }
+    } catch {
+      console.error('pace not counted'); // 読めなかっただけのときに1週間出なくならないよう、前の週の印に戻して、あとの回でやり直す。並びは日の古い順で、同じ日は順不同なので、ほかの人を止めない
+      await run(d, 'UPDATE paces SET day=?2 WHERE user_id=?1 AND day=?3', u.id, jstDay(to - WEEK), day);
+    }
   }
   if (people.length === LIMITS.pacesPerRun) return; // 残りは次の回
   await run(d, `DELETE FROM paces WHERE user_id NOT IN (SELECT id FROM users WHERE pace_ok=${PACE_TERMS})`); // 同意の文を変えたとき、前の同意の分を消す
@@ -94,11 +97,11 @@ export function weeksOf(talks: Talk[], now: number): number[] {
 }
 /** 自分だけに見える記録。続いている会話の合計と、返事までの時間の真ん中の値 */
 export async function myRecord(d: Deps, me: string): Promise<{ weeks: number[]; wait: number | null }> {
-  const now = d.now(), talks = talksOf(await all<Row>(d, logs(), me, weekStart(now) - (LIMITS.paceWeeks - 1) * WEEK, now + 1)), waits = talks.flatMap((t) => t.waits.map((w) => w.ms));
+  const now = d.now(), talks = talksOf(await all<Row>(d, logs(LIMITS.paceOwnMessages), me, weekStart(now) - (LIMITS.paceWeeks - 1) * WEEK, now + 1)), waits = talks.flatMap((t) => t.waits.map((w) => w.ms));
   return { weeks: weeksOf(talks, now), wait: waits.length ? median(waits) : null };
 }
 /** 二人の記録。出してよいかは、store.ts の matchFor の pace で確かめてから呼ぶ */
 export async function pairRecord(d: Deps, me: string, match: string): Promise<number[]> {
   const now = d.now();
-  return weeksOf(talksOf(await all<Row>(d, logs('AND m.id=?4'), me, weekStart(now) - (LIMITS.paceWeeks - 1) * WEEK, now + 1, match)), now);
+  return weeksOf(talksOf(await all<Row>(d, logs(LIMITS.paceOwnMessages, 'AND m.id=?4'), me, weekStart(now) - (LIMITS.paceWeeks - 1) * WEEK, now + 1, match)), now);
 }

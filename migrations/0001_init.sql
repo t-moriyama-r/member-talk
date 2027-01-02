@@ -135,6 +135,13 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_match ON messages (match_id, seq);
 -- 連絡のペースは、この索引だけを読んで数える。本文のある行を開かずに済む
 CREATE INDEX IF NOT EXISTS messages_time ON messages (match_id, created_at, sender_id);
+-- 会話を終えた二人の組。いいねし直しても、ブロックを取り消しても残し、連絡のペースの目安を出さないために使う。会話の行は消える時期が同意で変わるので、行の有無では決めない
+CREATE TABLE IF NOT EXISTS parted (
+  a_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  b_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (a_id, b_id)
+);
+CREATE INDEX IF NOT EXISTS parted_b ON parted (b_id);
 -- 連絡のペースの目安。会員ごとに持つのは、4段階の番号2つと、計算した週の月曜だけ。会話が足りない人は NULL
 CREATE TABLE IF NOT EXISTS paces (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
